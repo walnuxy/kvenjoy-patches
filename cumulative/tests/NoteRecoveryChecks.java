@@ -83,6 +83,31 @@ public final class NoteRecoveryChecks {
             wpLoaded!=null&&wpLoaded.documentId.equals(wp.documentId)&&wpLoaded.ackedCommands==16&&wpLoaded.sentCommands==19
             &&wpLoaded.resumeGlyphId==12L&&wpLoaded.glyphs.size()==4&&wpLoaded.isConfirmed(11L)&&wpLoaded.isInFlight(12L));
         try(java.util.stream.Stream<Path> files=Files.list(directory)){check("write progress atomic write leaves no tmp files",files.noneMatch(p->p.getFileName().toString().endsWith(".tmp")));}
+        NoteWriteProgress.Snapshot suffix=wp.copy();
+        suffix.startGlyphOrder=2;
+        for(int i=0;i<2;i++){suffix.glyphs.get(i).startCmd=0;suffix.glyphs.get(i).endCmd=0;}
+        suffix.ackedCommands=0;suffix.sentCommands=0;suffix.recomputeGlyphPointers();
+        check("skipped prefix has no acknowledgements before sending",!suffix.isConfirmed(10L)&&!suffix.isConfirmed(11L)
+            &&suffix.lastConfirmedGlyphId==-1L&&suffix.recommendedResumeGlyphId()==12L);
+        suffix.updateCommandCounts(30,22,25);
+        check("only the actually sent suffix is confirmed or in flight",!suffix.isConfirmed(11L)&&suffix.isConfirmed(12L)
+            &&suffix.isInFlight(13L)&&suffix.lastConfirmedGlyphId==12L);
+        suffix.resumeGlyphId=12L;
+        for(String status:new String[]{"WRITING","PAUSED"}){
+            suffix.status=status;NoteWriteProgress.save(directory,suffix);
+            NoteWriteProgress.Snapshot restored=NoteWriteProgress.load(directory);
+            check("restart from "+status+" uses last acknowledged progress","INTERRUPTED".equals(restored.status)
+                &&restored.resumeGlyphId==13L&&!restored.isConfirmed(11L));
+        }
+        suffix.status="INTERRUPTED";NoteWriteProgress.save(directory,suffix);
+        check("explicit resume selection survives restart",NoteWriteProgress.load(directory).resumeGlyphId==12L);
+        suffix.status="WRITING";suffix.updateCommandCounts(30,30,30);NoteWriteProgress.save(directory,suffix);
+        NoteWriteProgress.Snapshot finished=NoteWriteProgress.load(directory);
+        check("all suffix glyphs acknowledged leaves no automatic repeat",finished.resumeGlyphId==-1L
+            &&finished.nextResumeGlyphId()==-1L&&!finished.isConfirmed(11L)&&finished.isConfirmed(13L));
+        suffix.ackedCommands=31;
+        boolean invalidCounts=false;try{NoteWriteProgress.save(directory,suffix);}catch(IOException expected){invalidCounts=true;}
+        check("impossible acknowledgements leave previous checkpoint readable",invalidCounts&&NoteWriteProgress.load(directory).ackedCommands==30);
         byte[] corruptWp="{corrupt-wp".getBytes(StandardCharsets.UTF_8);Files.write(directory.resolve("write-progress.json"),corruptWp);
         boolean badWp=false;try{NoteWriteProgress.load(directory);}catch(IOException expected){badWp=true;}
         check("corrupt write progress is rejected and preserved",badWp&&Arrays.equals(corruptWp,Files.readAllBytes(directory.resolve("write-progress.json"))));

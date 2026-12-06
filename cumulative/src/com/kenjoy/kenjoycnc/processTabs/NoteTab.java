@@ -81,6 +81,10 @@ public class NoteTab extends BaseTab implements ActionListener,NoteTextEditor.Ho
     private JButton fontButton,resetButton,undoButton,redoButton,clearMissingButton;
     private JButton resumeFromSelectionButton,clearResumeButton,resumeInterruptedButton,resumeNextButton;
     private NoteWriteProgress.Snapshot writeProgress;
+    private NoteLayout.Page resumeGeometryPage;
+    private String resumePageKey,resumeTextHash;
+    private List<NoteLayout.Glyph> resumePageGlyphs;
+    private static final String RESELECT_RESUME="续写断点与当前页面无法匹配。请重新选字，或点击“从头书写”。";
     private JCheckBox randomCopies;
     private NoteAppearancePanel appearancePanel;
     private Set<Long> appearanceTargets;
@@ -307,7 +311,6 @@ public class NoteTab extends BaseTab implements ActionListener,NoteTextEditor.Ho
                     if(newDocument){documentId=UUID.randomUUID().toString();writeProgress=null;curPage=0;selection.clear();savedDocument=document.encode();editorSession.markSaved();setPageInfo(document.page);restoreInputDefaults();}else selection.retain(document);
                     content=new StringBuffer(document.text);contentSet=document.format;pageDatas.clear();for(NoteLayout.Page page:layout.pages)pageDatas.add(new com.kenjoy.kenjoycnc.l.f(0,page.paths,Collections.emptyList()));
                     if(anchor>=0&&!newDocument){int index=layout.pageOf(anchor);if(index>=0)curPage=index;}
-                    reconcileWriteProgress(false);
                     changePage();if(notePanel!=null)notePanel.syncEditor();message("已更新。"+(isDirty()?"文章有未保存修改。":""));committed=true;if(success!=null)success.run();recoveryTimer.restart();
                 }catch(CancellationException ignored){}catch(Exception error){failure(error);if(!committed&&onFailure!=null)onFailure.run();}finally{if(ticket==request){pending=null;selectionChanged();}}
             }
@@ -781,11 +784,13 @@ public class NoteTab extends BaseTab implements ActionListener,NoteTextEditor.Ho
     public JComponent pageNavigation(){return pageNavigation;}
     public String currentPageSource(){
         String base="笔记当前页 "+(layout.pages.isEmpty()?0:curPage+1)+"/"+layout.pages.size();
+        if(writeProgress!=null&&writeProgress.pageIndex==curPage&&!isBusy()&&!isSnapshotCompatible(writeProgress))
+            return base+" · 需重新选择续写起点";
         NoteLayout.Glyph resume=activeResumeGlyphForPage(curPage);
         return resume==null?base:base+" · 从第"+(resume.line+1)+"行「"+resume.text+"」续写";
     }
-    public boolean beginMachineJob(){if(!isOutputReady()||layout.pages.isEmpty()||layout.pages.get(curPage).paths.isEmpty())return false;com.kenjoy.kenjoycnc.c.a generator=createPageGcodeGenerator(curPage,true);if(generator==null)return false;machineJobSource=currentPageSource();machineJobGenerator=generator;return true;}
-    public void endMachineJob(){machineJobGenerator=null;machineJobSource=null;NoteWriteProgress.clearPreparedFor(this);}
+    public boolean beginMachineJob(){if(!isOutputReady()||layout.pages.isEmpty()||layout.pages.get(curPage).paths.isEmpty())return false;com.kenjoy.kenjoycnc.c.a generator=createPageGcodeGenerator(curPage,true);if(generator==null)return false;machineJobSource=currentPageSource();machineJobGenerator=generator;updateResumeControls();return true;}
+    public void endMachineJob(){machineJobGenerator=null;machineJobSource=null;NoteWriteProgress.clearPreparedFor(this);updateResumeControls();}
     public String machineJobSource(){return machineJobSource;}
     public NoteLayout exportLayout(){NoteExportHooks.Job job=NoteExportHooks.current(this);return job==null?layout:job.layout;}
     public com.kenjoy.kenjoycnc.c.a getGcodeGenerator(){NoteExportHooks.Job job=NoteExportHooks.current(this);if(job!=null)return job.generator(job.pageIndex);if(machineJobGenerator!=null)return machineJobGenerator;if(layout.pages.isEmpty()||!isOutputReady())return null;return createPageGcodeGenerator(curPage,false);}
@@ -795,15 +800,19 @@ public class NoteTab extends BaseTab implements ActionListener,NoteTextEditor.Ho
         if(page.paths.isEmpty())return null;
         java.awt.geom.AffineTransform transform=machineTransform();
         List converted=validatedMachinePaths(pageIndex,page,document,Settings.getInst().dpi,transform);
-        List<NoteLayout.Glyph> glyphs=machineGlyphs(page);
-        if(glyphs.size()!=converted.size())return new com.kenjoy.kenjoycnc.c.c(L.b(converted),Settings.getInst().nearDst,false);
+        boolean hasMarker=writeProgress!=null&&writeProgress.pageIndex==pageIndex;
+        if(hasMarker&&!isSnapshotCompatible(writeProgress))throw new IllegalStateException(RESELECT_RESUME);
         NoteWriteProgress.Snapshot snapshot=buildBaseSnapshot(pageIndex,currentProcessingAngle());
-        if(snapshot==null)return new com.kenjoy.kenjoycnc.c.c(L.b(converted),Settings.getInst().nearDst,false);
+        if(snapshot==null||snapshot.glyphs.size()!=converted.size()){
+            if(hasMarker)throw new IllegalStateException(RESELECT_RESUME);
+            return new com.kenjoy.kenjoycnc.c.c(L.b(converted),Settings.getInst().nearDst,false);
+        }
         int startOrder=0;
-        long resumeId=resumeGlyphIdForPage(pageIndex);
-        if(resumeId>0L){
+        if(hasMarker){
+            long resumeId=resumeGlyphIdForPage(pageIndex);
             int idx=snapshot.indexOf(resumeId);
-            if(idx>=0&&idx<converted.size()){startOrder=idx;snapshot.resumeGlyphId=resumeId;}
+            if(idx<0)throw new IllegalStateException("请核对纸面，重新选字或点击“从头书写”。");
+            startOrder=idx;snapshot.resumeGlyphId=resumeId;
         }
         snapshot.startGlyphOrder=startOrder;
         List slice=L.b(converted.subList(startOrder,converted.size()));
@@ -869,7 +878,6 @@ public class NoteTab extends BaseTab implements ActionListener,NoteTextEditor.Ho
                 try{Prepared result=get();boolean followCaret=notePanel!=null&&notePanel.isEditing()&&curPage==caretPage();if(editorSession.adoptLayout(result.document,revision)){
                     document=editorSession.mutableDocument();layout=result.layout;layoutRevision=revision;inlineError=null;lastFailure=null;displayLayout=layout;editGeometry=new NoteEditGeometry(layout,36);
                     content=new StringBuffer(document.text);pageDatas.clear();for(NoteLayout.Page p:layout.pages)pageDatas.add(new com.kenjoy.kenjoycnc.l.f(0,p.paths,Collections.emptyList()));
-                    reconcileWriteProgress(true);
                     curPage=followCaret?Math.min(caretPage(),Math.max(0,layout.pages.size()-1)):Math.max(0,Math.min(curPage,layout.pages.size()-1));changePage();message("笔迹已更新。"+(isDirty()?"文章有未保存修改。":""));
                 }}catch(Exception e){if(revision==editorSession.revision()){Throwable cause=e;while(cause.getCause()!=null)cause=cause.getCause();inlineError=cause.getMessage()==null?cause.toString():cause.getMessage();lastFailure=inlineError;message("正文已保留，笔迹尚未完成："+inlineError);}}
                 finally{inlinePending=null;if(revision!=editorSession.revision())layoutQueued=true;if(layoutQueued)layoutTimer.restart();selectionChanged();restoreView();recoveryTimer.restart();}
@@ -948,14 +956,24 @@ public class NoteTab extends BaseTab implements ActionListener,NoteTextEditor.Ho
         for(com.kenjoy.kenjoycnc.g.e path:page.paths){NoteLayout.Glyph matched=byPath.get(path);if(matched==null)return Collections.emptyList();result.add(matched);}
         return result;
     }
+    private void readResumePage(int pageIndex){
+        NoteLayout.Page page=layout.pages.get(pageIndex);
+        if(resumeGeometryPage==page)return;
+        // Exact layouts are replaced on commit. Repaints and sender callbacks share this page's digest.
+        resumePageGlyphs=machineGlyphs(page);
+        resumePageKey=layout.geometryKey+"|ink-v1|"+NoteWriteProgress.pageInkHash(page.paths);
+        resumeTextHash=NoteWriteProgress.textHash(document.text);
+        resumeGeometryPage=page;
+    }
     private NoteWriteProgress.Snapshot buildBaseSnapshot(int pageIndex,float angle){
         if(layout==null||pageIndex<0||pageIndex>=layout.pages.size())return null;
-        List<NoteLayout.Glyph> glyphs=machineGlyphs(layout.pages.get(pageIndex));
+        readResumePage(pageIndex);
+        List<NoteLayout.Glyph> glyphs=resumePageGlyphs;
         if(glyphs.isEmpty())return null;
         NoteWriteProgress.Snapshot s=new NoteWriteProgress.Snapshot();
         s.documentId=documentId;s.contentIdentity=String.valueOf(editorSession.contentIdentity());
-        s.textHash=NoteWriteProgress.textHash(document.text);
-        s.geometryKey=layout.geometryKey==null?"":layout.geometryKey;
+        s.textHash=resumeTextHash;
+        s.geometryKey=resumePageKey;
         s.pageIndex=pageIndex;s.pageCount=layout.pages.size();s.processingAngle=angle;
         s.updatedAtMillis=System.currentTimeMillis();
         int lastLine=-1,col=0;
@@ -973,9 +991,9 @@ public class NoteTab extends BaseTab implements ActionListener,NoteTextEditor.Ho
         if(!Objects.equals(documentId,s.documentId))return false;
         if(s.pageIndex<0||s.pageIndex>=layout.pages.size())return false;
         if(Float.compare(currentProcessingAngle(),s.processingAngle)!=0)return false;
-        if(s.textHash!=null&&!s.textHash.isEmpty()&&!Objects.equals(NoteWriteProgress.textHash(document.text),s.textHash))return false;
-        if(s.geometryKey!=null&&!s.geometryKey.isEmpty()&&!Objects.equals(layout.geometryKey,s.geometryKey))return false;
-        List<NoteLayout.Glyph> glyphs=machineGlyphs(layout.pages.get(s.pageIndex));
+        readResumePage(s.pageIndex);
+        if(!resumeTextHash.equals(s.textHash)||!resumePageKey.equals(s.geometryKey))return false;
+        List<NoteLayout.Glyph> glyphs=resumePageGlyphs;
         if(glyphs.size()!=s.glyphs.size())return false;
         for(int i=0;i<glyphs.size();i++){
             NoteLayout.Glyph g=glyphs.get(i);NoteWriteProgress.GlyphEntry e=s.glyphs.get(i);
@@ -983,17 +1001,12 @@ public class NoteTab extends BaseTab implements ActionListener,NoteTextEditor.Ho
         }
         return true;
     }
-    private void reconcileWriteProgress(boolean clearDiskIfStale){
-        if(writeProgress==null||isBusy()||inlineError!=null||layoutRevision!=editorSession.revision())return;
-        if(!isSnapshotCompatible(writeProgress)){
-            writeProgress=null;
-            if(clearDiskIfStale)NoteWriteProgress.clearSaved();
-        }
-    }
     public NoteWriteProgress.Snapshot writeProgressForPage(int pageIndex){
-        if(writeProgress==null||writeProgress.pageIndex!=pageIndex)return null;
-        if(!isBusy()&&!isSnapshotCompatible(writeProgress))return null;
-        return writeProgress;
+        if(writeProgress==null||writeProgress.pageIndex!=pageIndex||isBusy())return null;
+        return isSnapshotCompatible(writeProgress)?writeProgress:null;
+    }
+    public boolean canEditResumeProgress(){
+        return !isBusy()&&machineJobGenerator==null&&!NoteWriteProgress.isWriting(null);
     }
     public long resumeGlyphIdForPage(int pageIndex){
         NoteWriteProgress.Snapshot s=writeProgressForPage(pageIndex);
@@ -1025,7 +1038,7 @@ public class NoteTab extends BaseTab implements ActionListener,NoteTextEditor.Ho
     }
     public void setResumeGlyphId(long glyphId){
         if(!SwingUtilities.isEventDispatchThread()){SwingUtilities.invokeLater(()->setResumeGlyphId(glyphId));return;}
-        if(isBusy()||NoteWriteProgress.isWriting(documentId)||layout==null||layout.pages.isEmpty())return;
+        if(!canEditResumeProgress()||layout==null||layout.pages.isEmpty())return;
         int targetPage=layout.pageOf(glyphId);
         if(targetPage<0)return;
         boolean writable=false;
@@ -1039,32 +1052,32 @@ public class NoteTab extends BaseTab implements ActionListener,NoteTextEditor.Ho
             if(s==null)return;
             s.status="RESUME_SELECTED";s.startGlyphOrder=0;s.resumeGlyphId=glyphId;writeProgress=s;
         }
-        NoteWriteProgress.saveResumeSelection(writeProgress.copy());
+        NoteWriteProgress.saveResumeSelection(writeProgress);
         updateResumeControls();if(notePanel!=null)notePanel.repaint();
         scrollToGlyph(targetPage,glyphId);
         message(writeProgress.resumeTargetSummary());
     }
     public void setResumeFromSelection(){
-        if(isBusy()||NoteWriteProgress.isWriting(documentId))return;
+        if(!canEditResumeProgress())return;
         long id=firstWritableSelectedGlyphId();
         if(id<=0L){message("请先在预览中点选一个可写字作为续写起点。");return;}
         setResumeGlyphId(id);
     }
     public void selectInterruptedResumeGlyph(){
-        if(isBusy()||NoteWriteProgress.isWriting(documentId)||writeProgress==null)return;
+        if(!canEditResumeProgress()||!isSnapshotCompatible(writeProgress))return;
         long id=writeProgress.recommendedResumeGlyphId();
         if(id<=0L)return;
         setResumeGlyphId(id);selection.click(id,false);selectionChanged();
     }
     public void selectNextResumeGlyph(){
-        if(isBusy()||NoteWriteProgress.isWriting(documentId)||writeProgress==null)return;
+        if(!canEditResumeProgress()||!isSnapshotCompatible(writeProgress))return;
         long nextId=writeProgress.nextResumeGlyphId();
         if(nextId<=0L){message("当前已是本页最后一个可写字。");return;}
         setResumeGlyphId(nextId);selection.click(nextId,false);selectionChanged();
     }
     public void clearResumeProgress(){
         if(!SwingUtilities.isEventDispatchThread()){SwingUtilities.invokeLater(this::clearResumeProgress);return;}
-        if(isBusy()||NoteWriteProgress.isWriting(documentId))return;
+        if(!canEditResumeProgress())return;
         writeProgress=null;NoteWriteProgress.clearSaved();
         updateResumeControls();if(notePanel!=null)notePanel.repaint();
         message("已清除续写断点，下次将从本页第 1 个字书写。");
@@ -1076,31 +1089,31 @@ public class NoteTab extends BaseTab implements ActionListener,NoteTextEditor.Ho
     public void onWriteJobInterrupted(NoteWriteProgress.Snapshot snapshot){
         if(snapshot==null||!Objects.equals(documentId,snapshot.documentId))return;
         writeProgress=snapshot;
-        if(layout!=null&&snapshot.pageIndex>=0&&snapshot.pageIndex<layout.pages.size()&&curPage!=snapshot.pageIndex)activatePreviewPage(snapshot.pageIndex);
+        if(isSnapshotCompatible(snapshot)&&curPage!=snapshot.pageIndex)activatePreviewPage(snapshot.pageIndex);
         else{updateResumeControls();if(notePanel!=null)notePanel.repaint();}
-        if(snapshot.resumeGlyphId>0L)scrollToGlyph(snapshot.pageIndex,snapshot.resumeGlyphId);
-        message(snapshot.progressSummary()+"；"+snapshot.resumeTargetSummary());
+        if(isSnapshotCompatible(snapshot)){
+            if(snapshot.resumeGlyphId>0L)scrollToGlyph(snapshot.pageIndex,snapshot.resumeGlyphId);
+            message(snapshot.progressSummary()+"；"+snapshot.resumeTargetSummary());
+        }else message(RESELECT_RESUME);
     }
     public void onWriteJobCompleted(){
         writeProgress=null;updateResumeControls();if(notePanel!=null)notePanel.repaint();
         message("本页书写已完成。");
     }
     public void onCanvasAngleChanged(){
-        if(writeProgress==null||isBusy()||layoutRevision!=editorSession.revision())return;
-        if(Float.compare(currentProcessingAngle(),writeProgress.processingAngle)!=0){
-            writeProgress=null;NoteWriteProgress.clearSaved();
-            updateResumeControls();if(notePanel!=null)notePanel.repaint();
-            message("加工方向已变化，已清除旧的续写断点。");
+        if(writeProgress!=null){
+            updateResumeControls();
+            if(notePanel!=null)notePanel.repaint();
         }
     }
     private void updateResumeControls(){
         if(resumeFromSelectionButton==null)return;
-        boolean writing=NoteWriteProgress.isWriting(documentId);
-        boolean busy=isBusy()||writing;
+        boolean busy=!canEditResumeProgress();
         boolean hasSelection=firstWritableSelectedGlyphId()>0L;
         boolean hasProgress=writeProgress!=null;
-        boolean hasInterrupted=hasProgress&&writeProgress.hasExecutionProgress()&&writeProgress.recommendedResumeGlyphId()>0L;
-        boolean hasNext=hasProgress&&writeProgress.nextResumeGlyphId()>0L;
+        boolean compatible=hasProgress&&!isBusy()&&isSnapshotCompatible(writeProgress);
+        boolean hasInterrupted=compatible&&writeProgress.hasExecutionProgress()&&writeProgress.recommendedResumeGlyphId()>0L;
+        boolean hasNext=compatible&&writeProgress.nextResumeGlyphId()>0L;
         resumeFromSelectionButton.setEnabled(!busy&&hasSelection);
         clearResumeButton.setEnabled(!busy&&hasProgress);
         resumeInterruptedButton.setEnabled(!busy&&hasInterrupted);
@@ -1108,6 +1121,10 @@ public class NoteTab extends BaseTab implements ActionListener,NoteTextEditor.Ho
         if(!hasProgress){
             resumeStatusLabel.setText("续写：未设置（整页书写）");
             resumeStatusLabel.setToolTipText("断线或终止后会自动记录进度，也可选中任意字点击“设为续写”。");
+        }else if(!compatible){
+            String tip=isBusy()?"正在核对续写页面…":RESELECT_RESUME;
+            resumeStatusLabel.setText(tip);
+            resumeStatusLabel.setToolTipText(tip);
         }else if(writeProgress.pageIndex!=curPage){
             String tip=writeProgress.progressSummary()+"；"+writeProgress.resumeTargetSummary();
             resumeStatusLabel.setText("第 "+(writeProgress.pageIndex+1)+" 页有续写进度");

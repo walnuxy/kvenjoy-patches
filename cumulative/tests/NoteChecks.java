@@ -254,6 +254,46 @@ public final class NoteChecks {
         });
         check("resumed G-code slices strictly from chosen glyph onward",resumedSnap[0].startGlyphOrder==4&&resumedSnap[0].totalCommands<snap.totalCommands&&resumedGcode[0].length()<fullHolder[0].length());
         check("full-page export stays complete despite resume marker",fullExportGcode[0].equals(fullHolder[0]));
+        check("mid-page job never acknowledges the skipped prefix",!resumedSnap[0].isConfirmed(snap.glyphs.get(0).id));
+        NoteWriteProgress.Snapshot paused=resumedSnap[0].copy();
+        paused.status="PAUSED";
+        Field active=NoteWriteProgress.class.getDeclaredField("activeSnapshot");
+        active.setAccessible(true);
+        Field io=NoteWriteProgress.class.getDeclaredField("IO_EXECUTOR");
+        io.setAccessible(true);
+        java.util.concurrent.ExecutorService writer=(java.util.concurrent.ExecutorService)io.get(null);
+        writer.submit(()->{}).get();
+        NoteWriteProgress.save(paused);
+        active.set(null,paused);
+        try{
+            edt(()->{tab.onWriteJobProgress(paused);tab.clearResumeProgress();tab.setResumeGlyphId(snap.glyphs.get(1).id);});
+            NoteWriteProgress.clearSaved();
+            NoteWriteProgress.saveResumeSelection(snap);
+            writer.submit(()->{}).get();
+            check("paused task locks UI and persistent checkpoint",!tab.canEditResumeProgress()
+                &&!((JButton)field(tab,"clearResumeButton")).isEnabled()&&tab.resumeGlyphIdForPage(0)==fifthId
+                &&NoteWriteProgress.load().startGlyphOrder==4);
+        }finally{active.set(null,null);}
+        NoteWriteProgress.Snapshot diskCheckpoint=NoteWriteProgress.load();
+        edt(()->tab.onWriteJobInterrupted(diskCheckpoint));
+        final JFormattedTextField spacing=(JFormattedTextField)field(tab,"tfWordGap");
+        final float originalSpacing=((Number)spacing.getValue()).floatValue();
+        String originalInk=NoteWriteProgress.pageInkHash(tab.noteLayout().pages.get(0).paths);
+        edt(()->{spacing.setValue(originalSpacing+2f);tab.applyLayoutAsync();});
+        waitDone();
+        check("changing word spacing invalidates the old ink while keeping the checkpoint",tab.hasResumeProgress()
+            &&tab.resumeGlyphIdForPage(0)==-1L&&!originalInk.equals(NoteWriteProgress.pageInkHash(tab.noteLayout().pages.get(0).paths)));
+        final boolean[] blocked={false};
+        edt(()->{try{tab.beginMachineJob();}catch(IllegalStateException expected){blocked[0]=expected.getMessage().contains("重新");}});
+        check("stale resume cannot silently start a full-page job",blocked[0]&&!tab.getExportGcodeGenerator().isEmpty());
+        edt(()->{spacing.setValue(originalSpacing);tab.applyLayoutAsync();});
+        waitDone();
+        check("returning to matching geometry restores the checkpoint",tab.resumeGlyphIdForPage(0)==fifthId);
+        NoteWriteProgress.Snapshot legacy=snap.copy();legacy.geometryKey=tab.noteLayout().geometryKey;
+        edt(()->tab.onWriteJobInterrupted(legacy));
+        check("legacy record is preserved and requires explicit reselection",tab.hasResumeProgress()&&tab.resumeGlyphIdForPage(0)==-1L);
+        edt(()->tab.setResumeGlyphId(fifthId));
+        check("explicit reselection replaces a legacy record",tab.resumeGlyphIdForPage(0)==fifthId);
         edt(()->{try{((JButton)field(tab,"clearResumeButton")).doClick();}catch(Exception e){throw new RuntimeException(e);}});
         check("clear resume restores default whole-page source",!tab.hasResumeProgress()&&tab.resumeGlyphIdForPage(0)==-1L&&tab.currentPageSource().equals("笔记当前页 1/"+tab.getPageNum()));
         NoteWriteProgress.clear();

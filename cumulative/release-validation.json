@@ -1,28 +1,32 @@
 {
-  "version": "0.027",
-  "installerSha256": "26bc8fbcba11e5d905856f9042c5e53e66deda1e537237e038305f7d49973be2",
-  "historicalSnapshots": 280,
-  "reviewedInstalledBatch": "20261125-124531-553313",
+  "version": "0.028",
+  "installerSha256": "9360ce8e563f39c5362f57bd4827c993df4921005ef1ec8b5c2117f6fca51cb2",
+  "historicalSnapshots": 285,
+  "reviewedInstalledBatch": "20261202-214258-773849",
   "vendorPayloadMatches": true,
   "vendorStartupPassed": true,
-  "standalonePayloadUnchangedFrom": "0.026",
+  "standalonePayloadUnchangedFrom": "0.027",
   "runtimes": {
     "java8": {
-      "historicalMatrix": "280 historical cases; 1977 assertions; runtime=1.8.0_152",
+      "historicalMatrix": "285 historical cases; 2012 assertions; runtime=1.8.0_152",
+      "noteChecks": 282,
       "productionChecks": 259,
+      "inlineWorkflowChecks": 19,
+      "noteRecoveryChecks": 36,
       "connectionChecks": 31,
-      "noteRecoveryChecks": 29,
       "fontUiChecks": 100,
-      "recoveryChecks": 8,
+      "installerRecoveryChecks": 8,
       "exactUpgradeRollback": true
     },
     "jdk21": {
-      "historicalMatrix": "280 historical cases; 1977 assertions; runtime=21.0.12.1",
+      "historicalMatrix": "285 historical cases; 2012 assertions; runtime=21.0.12.1",
+      "noteChecks": 282,
       "productionChecks": 259,
+      "inlineWorkflowChecks": 19,
+      "noteRecoveryChecks": 36,
       "connectionChecks": 31,
-      "noteRecoveryChecks": 29,
       "fontUiChecks": 100,
-      "recoveryChecks": 8,
+      "installerRecoveryChecks": 8,
       "exactUpgradeRollback": true
     }
   },

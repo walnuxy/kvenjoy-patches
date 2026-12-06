@@ -71,7 +71,7 @@ public final class g extends Re_h {
         try{Point2D local=previewTransform(index).inverseTransform(point,null);return new PreviewHit(index,geometry.layout.pages.get(index),(float)local.getX(),(float)local.getY());}catch(NoninvertibleTransformException error){return null;}
     }
     private String forbiddenZoneAt(PreviewHit hit){
-        if(hit==null)return null;NoteDocument document=owner.document();
+        if(hit==null)return null;NoteDocument document=owner.session().mutableDocument();
         if(document==null||document.page==null||document.forbiddenZones==null)return null;
         float scale=owner.geometry().layout.pageWidth/document.page.pageWidth;
         float x=hit.x/scale,y=hit.y/scale;
@@ -83,7 +83,7 @@ public final class g extends Re_h {
         return null;
     }
     private void paintPreview(Graphics2D out){
-        NoteEditGeometry geometry=owner.geometry();NoteDocument zoneDocument=owner.document();Rectangle clip=out.getClipBounds();
+        NoteEditGeometry geometry=owner.geometry();NoteDocument zoneDocument=owner.session().mutableDocument();Rectangle clip=out.getClipBounds();
         for(int index=0;index<geometry.layout.pages.size();index++){
             Rectangle2D bounds=previewPageBounds(index);if(clip!=null&&!clip.intersects(bounds))continue;
             out.setColor(NotePreviewColors.SHADOW);out.fill(new Rectangle2D.Double(bounds.getX()+4,bounds.getY()+5,bounds.getWidth(),bounds.getHeight()));
@@ -166,8 +166,16 @@ public final class g extends Re_h {
         }finally{local.setStroke(oldStroke);local.setFont(oldFont);}
     }
     private void paintAllForbiddenZones(Graphics2D out){
-        NoteDocument document=owner.document();NoteEditGeometry geometry=owner.geometry();
-        for(int index=0;index<geometry.layout.pages.size();index++){Graphics2D local=(Graphics2D)out.create();local.transform(previewTransform(index));paintForbiddenZones(local,document,index);local.dispose();}
+        NoteDocument document=owner.session().mutableDocument();
+        if(document.forbiddenZones==null||document.forbiddenZones.isEmpty())return;
+        NoteEditGeometry geometry=owner.geometry();
+        Rectangle clip=out.getClipBounds();
+        for(int index=0;index<geometry.layout.pages.size();index++){
+            if(clip!=null&&!clip.intersects(previewPageBounds(index)))continue;
+            Graphics2D local=(Graphics2D)out.create();
+            try{local.transform(previewTransform(index));paintForbiddenZones(local,document,index);}
+            finally{local.dispose();}
+        }
     }
     private void paintForbiddenZones(Graphics2D local,NoteDocument document,int pageIndex){
         if(document==null||document.forbiddenZones==null||document.page==null)return;
@@ -306,11 +314,11 @@ public final class g extends Re_h {
         if(owner!=null){
             menu.addSeparator();
             JMenuItem resumeHere=new JMenuItem("从该字开始续写本页");
-            resumeHere.setEnabled(glyph!=null&&!glyph.missing&&!glyph.pending&&!owner.isBusy());
+            resumeHere.setEnabled(glyph!=null&&!glyph.missing&&!glyph.pending&&owner.canEditResumeProgress());
             resumeHere.addActionListener(e->owner.setResumeGlyphId(glyph.id));
             menu.add(resumeHere);
             JMenuItem clearResume=new JMenuItem("清除续写起点（从头书写）");
-            clearResume.setEnabled(owner.hasResumeProgress()&&!owner.isBusy());
+            clearResume.setEnabled(owner.hasResumeProgress()&&owner.canEditResumeProgress());
             clearResume.addActionListener(e->owner.clearResumeProgress());
             menu.add(clearResume);
         }

@@ -128,20 +128,20 @@ public final class NoteWriteProgress {
 
         public boolean isConfirmed(long id) {
             int idx = indexOf(id);
-            if (idx < 0) return false;
-            if (idx < startGlyphOrder) {
-                return !"RESUME_SELECTED".equals(status) || hasExecutionProgress();
-            }
-            GlyphEntry entry = glyphs.get(idx);
+            return idx >= startGlyphOrder && idx >= 0 && confirmed(glyphs.get(idx));
+        }
+
+        private boolean confirmed(GlyphEntry entry) {
             return entry.endCmd > 0 && ackedCommands >= entry.endCmd;
+        }
+
+        private boolean inFlight(GlyphEntry entry) {
+            return entry.startCmd > 0 && sentCommands >= entry.startCmd && !confirmed(entry);
         }
 
         public boolean isInFlight(long id) {
             int idx = indexOf(id);
-            if (idx < startGlyphOrder || idx < 0) return false;
-            if (isConfirmed(id)) return false;
-            GlyphEntry entry = glyphs.get(idx);
-            return entry.startCmd > 0 && sentCommands >= entry.startCmd;
+            return idx >= startGlyphOrder && idx >= 0 && inFlight(glyphs.get(idx));
         }
 
         public void updateCommandCounts(int total, int acked, int sent) {
@@ -169,11 +169,11 @@ public final class NoteWriteProgress {
             lastConfirmedGlyphId = -1L;
             firstInFlightGlyphId = -1L;
             lastInFlightGlyphId = -1L;
-            for (int i = 0; i < glyphs.size(); i++) {
+            for (int i = startGlyphOrder; i < glyphs.size(); i++) {
                 GlyphEntry entry = glyphs.get(i);
-                if (isConfirmed(entry.id)) {
+                if (confirmed(entry)) {
                     lastConfirmedGlyphId = entry.id;
-                } else if (isInFlight(entry.id)) {
+                } else if (inFlight(entry)) {
                     if (firstInFlightGlyphId < 0L) {
                         firstInFlightGlyphId = entry.id;
                     }
@@ -187,21 +187,21 @@ public final class NoteWriteProgress {
             if (firstInFlightGlyphId > 0L && indexOf(firstInFlightGlyphId) >= 0) {
                 return firstInFlightGlyphId;
             }
-            int begin = Math.max(0, Math.min(startGlyphOrder, glyphs.size() - 1));
+            int begin = Math.max(0, startGlyphOrder);
             for (int i = begin; i < glyphs.size(); i++) {
                 long id = glyphs.get(i).id;
-                if (!isConfirmed(id)) {
+                if (!confirmed(glyphs.get(i))) {
                     return id;
                 }
             }
-            return glyphs.get(glyphs.size() - 1).id;
+            return -1L;
         }
 
         public long nextResumeGlyphId() {
             if (glyphs.isEmpty()) return -1L;
             long base = resumeGlyphId > 0L ? resumeGlyphId : recommendedResumeGlyphId();
             int idx = indexOf(base);
-            if (idx < 0) return glyphs.get(0).id;
+            if (idx < 0) return -1L;
             if (idx + 1 < glyphs.size()) return glyphs.get(idx + 1).id;
             return -1L;
         }
@@ -244,7 +244,7 @@ public final class NoteWriteProgress {
             long target = resumeGlyphId > 0L ? resumeGlyphId : recommendedResumeGlyphId();
             int idx = indexOf(target);
             if (idx < 0) {
-                return "续写：未设置（整页书写）";
+                return hasExecutionProgress() ? "本次书写的字形均已收到应答，请核对纸面。" : "续写：未设置（整页书写）";
             }
             GlyphEntry g = glyphs.get(idx);
             int remaining = glyphs.size() - idx;
@@ -383,18 +383,49 @@ public final class NoteWriteProgress {
         return NoteRecovery.directory();
     }
 
-    public static String textHash(String text) {
+    private static MessageDigest sha256() {
         try {
-            byte[] bytes = (text == null ? "" : text).getBytes(StandardCharsets.UTF_8);
-            byte[] digest = MessageDigest.getInstance("SHA-256").digest(bytes);
-            StringBuilder out = new StringBuilder(digest.length * 2);
-            for (byte b : digest) {
-                out.append(String.format("%02x", b & 255));
-            }
-            return out.toString();
-        } catch (Exception e) {
-            throw new IllegalStateException("无法计算文章校验摘要", e);
+            return MessageDigest.getInstance("SHA-256");
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
         }
+    }
+
+    private static String hex(byte[] bytes) {
+        char[] digits = "0123456789abcdef".toCharArray();
+        char[] result = new char[bytes.length * 2];
+        for (int i = 0; i < bytes.length; i++) {
+            result[2*i] = digits[(bytes[i] & 255) >>> 4];
+            result[2*i+1] = digits[bytes[i] & 15];
+        }
+        return new String(result);
+    }
+
+    public static String textHash(String text) {
+        return hex(sha256().digest((text == null ? "" : text).getBytes(StandardCharsets.UTF_8)));
+    }
+
+    /** Bind the resume point to the ordered strokes at their final positions on this page. */
+    public static String pageInkHash(List<e> paths) {
+        MessageDigest digest = sha256();
+        ByteBuffer buffer = ByteBuffer.allocate(4096);
+        for (e path : paths) {
+            byte[] commands = path.b();
+            buffer.putInt(commands.length);
+            digest.update(buffer.array(), 0, buffer.position());
+            buffer.clear();
+            digest.update(commands);
+            for (float coordinate : path.a()) {
+                buffer.putFloat(coordinate);
+                if (!buffer.hasRemaining()) {
+                    digest.update(buffer.array());
+                    buffer.clear();
+                }
+            }
+            digest.update(buffer.array(), 0, buffer.position());
+            buffer.clear();
+        }
+        return hex(digest.digest());
     }
 
     public static void onGeneratorBuilt(NoteTab owner, Snapshot snapshot) {
@@ -440,12 +471,12 @@ public final class NoteWriteProgress {
             seq = ++ioSequence;
         }
         queueSave(copy, seq);
-        notifyProgress(tab, copy);
+        notifyProgress(tab, copy, seq);
     }
 
     public static boolean isWriting(String documentId) {
         synchronized (LOCK) {
-            return activeSnapshot != null && "WRITING".equals(activeSnapshot.status)
+            return activeSnapshot != null
                 && (documentId == null || Objects.equals(documentId, activeSnapshot.documentId));
         }
     }
@@ -528,10 +559,10 @@ public final class NoteWriteProgress {
             } catch (IOException ignored) {
                 // Best effort during abrupt USB disconnect; caller must still finish disconnecting.
             }
-            notifyInterrupted(tab, snapshotCopy);
+            notifyInterrupted(tab, snapshotCopy, seq);
         } else if (interrupted) {
             queueSave(snapshotCopy, seq);
-            notifyInterrupted(tab, snapshotCopy);
+            notifyInterrupted(tab, snapshotCopy, seq);
         } else {
             if (shouldSaveNow) {
                 queueSave(snapshotCopy, seq);
@@ -555,7 +586,7 @@ public final class NoteWriteProgress {
         }
         clearSavedAt(seq);
         if (tab != null) {
-            Runnable action = () -> tab.onWriteJobCompleted();
+            Runnable action = () -> { if (latestIoSequence() == seq) tab.onWriteJobCompleted(); };
             if (SwingUtilities.isEventDispatchThread()) action.run();
             else SwingUtilities.invokeLater(action);
         }
@@ -566,6 +597,7 @@ public final class NoteWriteProgress {
         Snapshot copy = snapshot.copy();
         final long seq;
         synchronized (LOCK) {
+            if (activeSnapshot != null) return;
             seq = ++ioSequence;
         }
         queueSave(copy, seq);
@@ -574,6 +606,7 @@ public final class NoteWriteProgress {
     public static void clearSaved() {
         final long seq;
         synchronized (LOCK) {
+            if (activeSnapshot != null) return;
             seq = ++ioSequence;
         }
         clearSavedAt(seq);
@@ -607,16 +640,16 @@ public final class NoteWriteProgress {
         }
     }
 
-    private static void notifyProgress(final NoteTab tab, final Snapshot snapshot) {
+    private static void notifyProgress(final NoteTab tab, final Snapshot snapshot, final long seq) {
         if (tab == null || snapshot == null) return;
-        Runnable action = () -> tab.onWriteJobProgress(snapshot);
+        Runnable action = () -> { if (latestIoSequence() == seq) tab.onWriteJobProgress(snapshot); };
         if (SwingUtilities.isEventDispatchThread()) action.run();
         else SwingUtilities.invokeLater(action);
     }
 
-    private static void notifyInterrupted(final NoteTab tab, final Snapshot snapshot) {
+    private static void notifyInterrupted(final NoteTab tab, final Snapshot snapshot, final long seq) {
         if (tab == null || snapshot == null) return;
-        Runnable action = () -> tab.onWriteJobInterrupted(snapshot);
+        Runnable action = () -> { if (latestIoSequence() == seq) tab.onWriteJobInterrupted(snapshot); };
         if (SwingUtilities.isEventDispatchThread()) action.run();
         else SwingUtilities.invokeLater(action);
     }
@@ -701,6 +734,11 @@ public final class NoteWriteProgress {
             Snapshot snapshot = new Gson().fromJson(json, Snapshot.class);
             validate(snapshot);
             snapshot.recomputeGlyphPointers();
+            if ("WRITING".equals(snapshot.status) || "PAUSED".equals(snapshot.status)) {
+                snapshot.status = "INTERRUPTED";
+                snapshot.reason = "上次书写未正常结束，请核对纸面进度";
+                snapshot.resumeGlyphId = snapshot.recommendedResumeGlyphId();
+            }
             return snapshot;
         } catch (RuntimeException error) {
             throw new IOException("书写进度文件无效，已保留原文件：" + file, error);
@@ -735,11 +773,19 @@ public final class NoteWriteProgress {
         if (snapshot.glyphs == null) {
             throw new IllegalArgumentException("书写进度缺少字形清单");
         }
+        if (snapshot.startGlyphOrder > snapshot.glyphs.size()
+            || snapshot.ackedCommands > snapshot.sentCommands || snapshot.sentCommands > snapshot.totalCommands) {
+            throw new IllegalArgumentException("书写断点或应答计数无效");
+        }
+        java.util.Set<Long> ids = new java.util.HashSet<Long>();
         for (GlyphEntry entry : snapshot.glyphs) {
             if (entry == null || entry.id <= 0L || entry.text == null || entry.line < 0 || entry.column < 0
-                || entry.pageOrder < 0 || entry.startCmd < 0 || entry.endCmd < 0) {
+                || entry.pageOrder < 0 || entry.startCmd < 0 || entry.endCmd < entry.startCmd || !ids.add(entry.id)) {
                 throw new IllegalArgumentException("书写进度字形记录无效");
             }
+        }
+        if (snapshot.resumeGlyphId > 0L && !ids.contains(snapshot.resumeGlyphId)) {
+            throw new IllegalArgumentException("续写字形不存在");
         }
     }
 
