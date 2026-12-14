@@ -84,16 +84,21 @@ public final class UpdatePatcher {
         for(String name:updated.keySet())require(Arrays.equals(updated.get(name),verify.get(name)),"更新后内容校验失败："+name);
         return result;
     }
+    static String optionsText(byte[] bytes){
+        String text=bytes==null?"":new String(bytes,StandardCharsets.UTF_8);
+        return text.startsWith("\uFEFF")?text.substring(1):text;
+    }
     static byte[] options(byte[] before,int dpi)throws Exception{
-        StringBuilder out=new StringBuilder();String source=before==null?"":new String(before,StandardCharsets.UTF_8).replaceFirst("^\\uFEFF","");
+        StringBuilder out=new StringBuilder();String source=optionsText(before);
         for(String line:source.split("\\r?\\n"))if(!line.isEmpty()&&!line.trim().matches("-D(sun.java2d.dpiaware|awt.useSystemAAFontSettings|swing.aatext|kvenjoy.processingDpi)=.*"))out.append(line).append("\r\n");
         out.append("-Dsun.java2d.dpiaware=true\r\n-Dawt.useSystemAAFontSettings=on\r\n-Dswing.aatext=true\r\n-Dkvenjoy.processingDpi=").append(dpi).append("\r\n");
         return out.toString().getBytes(StandardCharsets.UTF_8);
     }
     static int processingDpi(byte[] before)throws Exception{
-        if(before!=null){Matcher m=Pattern.compile("(?m)^\\s*-Dkvenjoy.processingDpi=(\\d+)\\s*$").matcher(new String(before,StandardCharsets.UTF_8));int result=0;while(m.find())result=Integer.parseInt(m.group(1));if(result>0)return result;}
+        String source=optionsText(before);
+        if(before!=null){Matcher m=Pattern.compile("(?m)^\\s*-Dkvenjoy.processingDpi=(\\d+)\\s*$").matcher(source);int result=0;while(m.find())result=Integer.parseInt(m.group(1));if(result>0)return result;}
         if(before!=null&&System.getProperty("java.specification.version","").equals("1.8")){
-            Matcher aware=Pattern.compile("(?m)^\\s*-Dsun.java2d.dpiaware=(true|false)\\s*$").matcher(new String(before,StandardCharsets.UTF_8));boolean nativeDpi=false;while(aware.find())nativeDpi=Boolean.parseBoolean(aware.group(1));
+            Matcher aware=Pattern.compile("(?m)^\\s*-Dsun.java2d.dpiaware=(true|false)\\s*$").matcher(source);boolean nativeDpi=false;while(aware.find())nativeDpi=Boolean.parseBoolean(aware.group(1));
             if(nativeDpi)return java.awt.Toolkit.getDefaultToolkit().getScreenResolution();
         }
         // The original unmanifested EXE uses virtualized 96 DPI; preserve that processing scale.
@@ -131,10 +136,16 @@ public final class UpdatePatcher {
         }
         return true;
     }
-    String check()throws Exception{Data data=inspect();return "已识别"+(data.mode.equals("vendor")?"原安装版":"0.019独立版")+(matchesPayload(data)?"，当前载荷已符合累计补丁 ":"，可更新至累计补丁 ")+metadata.getProperty("version")+"。";}
+    private void requireCompleteTransaction(Path record)throws Exception{
+        if(Files.notExists(record))return;
+        String status=receipt(record).getProperty("status");
+        require(!"prepared".equals(status),"上次更新被中断，请先回滚恢复");
+        require(!"rollback-partial".equals(status),"上次回滚未完成，请先重新执行回滚恢复");
+    }
+    String check()throws Exception{requireCompleteTransaction(dir.resolve(STATE+"/receipt.properties"));Data data=inspect();return "已识别"+(data.mode.equals("vendor")?"原安装版":"0.019独立版")+(matchesPayload(data)?"，当前载荷已符合累计补丁 ":"，可更新至累计补丁 ")+metadata.getProperty("version")+"。";}
     String verify()throws Exception{
         Path record=dir.resolve(STATE+"/receipt.properties");
-        require(!Files.isRegularFile(record)||!"prepared".equals(receipt(record).getProperty("status")),"上次更新被中断，请先回滚恢复");
+        requireCompleteTransaction(record);
         Data data=inspect();require(matchesPayload(data),"当前程序未完整安装本补丁，不能仅凭版本号认定已更新");
         return "VERIFIED "+metadata.getProperty("version")+" "+data.mode+" payloadEntries="+data.payload.size();
     }
@@ -142,7 +153,7 @@ public final class UpdatePatcher {
         Path state=state();
         try(FileChannel lock=FileChannel.open(state.resolve("update.lock"),StandardOpenOption.CREATE,StandardOpenOption.WRITE);FileLock held=lock.tryLock()){
             require(held!=null,"另一更新或回滚正在进行");Path record=state.resolve("receipt.properties");byte[] oldReceipt=bytes(record);
-            if(oldReceipt!=null)require(!"prepared".equals(receipt(record).getProperty("status")),"上次更新被中断，请先回滚恢复，再重新更新");
+            requireCompleteTransaction(record);
             Data data=inspect();List<Change> changes=plan(data,fonts);if(changes.isEmpty())return "已是最新补丁，无需重复安装。";
             Properties r=new Properties();r.setProperty("version",metadata.getProperty("version"));r.setProperty("status","prepared");r.setProperty("count",String.valueOf(changes.size()));
             Path transaction=state.resolve("txn-"+new UUID(FontPatcher.RANDOM.nextLong(),FontPatcher.RANDOM.nextLong()).toString());Files.createDirectory(transaction);r.setProperty("transaction",transaction.getFileName().toString());

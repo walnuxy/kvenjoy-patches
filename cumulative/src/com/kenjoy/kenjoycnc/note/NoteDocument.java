@@ -289,15 +289,9 @@ public final class NoteDocument {
         if(offset<0 || length<0 || length>text.length() || offset>text.length()-length) throw new IllegalArgumentException("编辑位置无效");
         String value=normalize(inserted);
         if((long)text.length()-length+value.length()>MAX_TEXT_CHARS)throw new IllegalArgumentException("文章正文超过 10 万字符上限");
-        Map<Integer,Atom> retained=new HashMap<Integer,Atom>();int pos=0;
-        for(Atom a:atoms) {
-            int end=pos+a.text.length();
-            if(end<=offset) retained.put(pos,a);
-            else if(pos>=offset+length && !(length==0 && pos<offset && end>offset)) retained.put(pos+value.length()-length,a);
-            pos=end;
-        }
         String changed=text.substring(0,offset)+value+text.substring(offset+length);long allocated=nextId;
-        List<Atom> result=new ArrayList<Atom>();
+        List<Atom> result=new ArrayList<Atom>(Math.max(0,atoms.size()+value.length()));
+        int sourceIndex=0,sourceOffset=0;
         Set<Long> created=new HashSet<Long>();
         for(int i=0;i<changed.length();) {
             int start=i,cp=changed.codePointAt(i);i+=Character.charCount(cp);
@@ -307,8 +301,18 @@ public final class NoteDocument {
                 else if(q==0x200D && i+1<changed.length()&&!controlBoundary(changed.codePointAt(i+1))) { i++;i+=Character.charCount(changed.codePointAt(i)); }
                 else break;
             }
-            String part=changed.substring(start,i);Atom a=retained.get(start);
-            if(a==null || !part.equals(a.text)) {if(allocated<=0||allocated==Long.MAX_VALUE)throw new IllegalArgumentException("文章字符编号已耗尽");a=new Atom();a.id=allocated++;a.text=part;created.add(a.id);}
+            // A monotonic scan preserves the original grapheme segmentation rules,
+            // including joins across a deletion, without allocating a map of offsets.
+            int oldStart=start<offset?start:start-value.length()+length;
+            Atom a=null;
+            if(i<=offset||start>=offset+value.length()){
+                while(sourceIndex<atoms.size()&&sourceOffset<oldStart)sourceOffset+=atoms.get(sourceIndex++).text.length();
+                if(sourceOffset==oldStart&&sourceIndex<atoms.size()){
+                    Atom old=atoms.get(sourceIndex);
+                    if(old.text.length()==i-start&&changed.regionMatches(start,old.text,0,i-start))a=old;
+                }
+            }
+            if(a==null){if(allocated<=0||allocated==Long.MAX_VALUE)throw new IllegalArgumentException("文章字符编号已耗尽");a=new Atom();a.id=allocated++;a.text=changed.substring(start,i);created.add(a.id);}
             result.add(a);
         }
         atoms=result;text=changed;nextId=allocated;

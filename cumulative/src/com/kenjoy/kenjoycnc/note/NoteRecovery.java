@@ -50,7 +50,7 @@ public final class NoteRecovery {
         atomic(directory.resolve(PREFERENCES),("closePolicy="+policy.name()+"\n").getBytes(StandardCharsets.US_ASCII));
     }
     public static synchronized Snapshot load(Path directory)throws IOException{
-        Path file=directory.resolve(RECOVERY);if(!Files.exists(file))return null;
+        Path file=directory.resolve(RECOVERY);if(Files.notExists(file))return null;
         try{
             JsonObject envelope=new JsonParser().parse(new String(read(file,MAX_BYTES),StandardCharsets.UTF_8)).getAsJsonObject();
             JsonElement document=envelope.remove("document");
@@ -60,6 +60,13 @@ public final class NoteRecovery {
             snapshot.document=NoteDocument.decode(encoded);
             validate(snapshot,encoded);return snapshot;
         }catch(RuntimeException error){throw new IOException("恢复稿无效，已保留原文件："+file,error);}
+    }
+    /** Called only after a failed initial load and before the first new save. */
+    public static synchronized void preserveUnreadable() throws IOException{
+        Path file=directory().resolve(RECOVERY);
+        if(Files.notExists(file))return;
+        if(!Files.isRegularFile(file))throw new IOException("无法备份原恢复稿："+file);
+        Files.copy(file,file.resolveSibling("recovery-unreadable-"+UUID.randomUUID()+".json"));
     }
     public static synchronized void save(Path directory,Snapshot snapshot)throws IOException{
         try{

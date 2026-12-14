@@ -15,12 +15,10 @@ public final class NoteEditGeometry {
     }
     private static final class Row {
         final int page;final NoteLayout.Line line;
-        final List<Position> stops=new ArrayList<Position>();
         Row(int page,NoteLayout.Line line){this.page=page;this.line=line;}
     }
     private final List<Row> rows=new ArrayList<Row>();
     private final List<List<Row>> pageRows=new ArrayList<List<Row>>();
-    private final NavigableMap<Integer,List<Position>> byOffset=new TreeMap<Integer,List<Position>>();
     public NoteEditGeometry(NoteLayout layout,float pageGap){
         if(layout==null)throw new IllegalArgumentException("缺少编辑布局");
         this.layout=layout;this.pageGap=Math.max(0,pageGap);width=layout.pageWidth;
@@ -28,11 +26,8 @@ public final class NoteEditGeometry {
         for(int p=0;p<layout.pages.size();p++){
             List<Row> indexed=new ArrayList<Row>();pageRows.add(indexed);
             for(NoteLayout.Line line:layout.pages.get(p).lines){
+                if(line.carets.isEmpty())continue;
                 Row row=new Row(p,line);rows.add(row);indexed.add(row);
-                for(NoteLayout.CaretStop stop:line.carets){
-                    Position position=new Position(stop.offset,p,line.number,line.softBreak&&stop.offset==line.contentEnd,new Rectangle2D.Float(stop.x,pageOriginY(p)+line.bounds.y,1,line.bounds.height));
-                    row.stops.add(position);List<Position> alternatives=byOffset.get(stop.offset);if(alternatives==null){alternatives=new ArrayList<Position>();byOffset.put(stop.offset,alternatives);}alternatives.add(position);
-                }
             }
         }
     }
@@ -40,17 +35,49 @@ public final class NoteEditGeometry {
     public float pageOriginY(int page){return page*(layout.pageHeight+pageGap);}
     public Rectangle2D.Float pageBounds(int page){return new Rectangle2D.Float(0,pageOriginY(page),layout.pageWidth,layout.pageHeight);}
     private Position empty(){return new Position(0,0,0,false,new Rectangle2D.Float(0,0,1,Math.max(1,layout.pageHeight)));}
+    private Position position(Row row,int index){
+        NoteLayout.Line line=row.line;
+        NoteLayout.CaretStop stop=line.carets.get(index);
+        return new Position(stop.offset,row.page,line.number,line.softBreak&&stop.offset==line.contentEnd,
+            new Rectangle2D.Float(stop.x,pageOriginY(row.page)+line.bounds.y,1,line.bounds.height));
+    }
+    // Stops are in document order. Keep both positions of a soft wrap without
+    // building a tree and allocating a rectangle for every character on each edit.
     public Position caret(int offset,boolean backward){
-        if(byOffset.isEmpty())return empty();
-        Map.Entry<Integer,List<Position>> entry=byOffset.floorEntry(Math.max(0,Math.min(offset,layout.textLength)));
-        if(entry==null)entry=byOffset.firstEntry();
-        List<Position> alternatives=entry.getValue();return alternatives.get(backward?0:alternatives.size()-1);
+        if(rows.isEmpty())return empty();
+        int target=Math.max(0,Math.min(offset,layout.textLength));
+        int lo=0,hi=rows.size();
+        while(lo<hi){
+            int mid=(lo+hi)>>>1;
+            if(rows.get(mid).line.carets.get(0).offset<=target)lo=mid+1;else hi=mid;
+        }
+        int index=Math.max(0,lo-1);
+        Row row=rows.get(index);
+        List<NoteLayout.CaretStop> stops=row.line.carets;
+        lo=0;hi=stops.size();
+        while(lo<hi){
+            int mid=(lo+hi)>>>1;
+            if(stops.get(mid).offset<=target)lo=mid+1;else hi=mid;
+        }
+        int at=Math.max(0,lo-1);
+        if(backward&&at==0){
+            int offsetHere=stops.get(0).offset;
+            while(index>0){
+                Row previous=rows.get(index-1);
+                int last=previous.line.carets.size()-1;
+                if(previous.line.carets.get(last).offset!=offsetHere)break;
+                row=previous;at=last;index--;
+            }
+        }
+        return position(row,at);
     }
     public int pageOf(int offset){return caret(offset,false).page;}
-    private static Position nearest(Row row,float x){
-        Position found=null;float distance=Float.MAX_VALUE;
-        for(Position p:row.stops){float d=Math.abs(p.bounds.x-x);if(d<=distance){found=p;distance=d;}}
-        return found;
+    private Position nearest(Row row,float x){
+        int found=0;float distance=Float.MAX_VALUE;
+        for(int i=0;i<row.line.carets.size();i++){
+            float d=Math.abs(row.line.carets.get(i).x-x);if(d<=distance){found=i;distance=d;}
+        }
+        return position(row,found);
     }
     public Position hit(float x,float y){
         if(rows.isEmpty())return empty();
@@ -72,7 +99,7 @@ public final class NoteEditGeometry {
     }
     public Position lineBoundary(int offset,boolean backward,boolean end){
         Position current=caret(offset,backward);if(rows.isEmpty())return current;Row row=rows.get(rowIndex(current));
-        return row.stops.isEmpty()?current:row.stops.get(end?row.stops.size()-1:0);
+        return position(row,end?row.line.carets.size()-1:0);
     }
     /** Rectangles are merged per visual row; explicit line/page breaks get a visible narrow selection. */
     public List<Rectangle2D.Float> selection(int anchor,int focus){

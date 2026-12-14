@@ -178,10 +178,13 @@ public final class NoteEditSession {
             NoteDocument.Atom a=document.atoms.get(i),b=candidate.atoms.get(i);
             if(a.id!=b.id||!a.text.equals(b.text)||!samePolicy(a,b)||!sameFont(a.override,b.override)||!sameConfigNullable(a.appearanceOverride,b.appearanceOverride)||!sameEffect(a.effect,b.effect))return false;
         }
-        mergeMetadata(document,candidate);
+        // Build the lookup once per completed layout, not once per undo state.
+        Map<Long,NoteDocument.Atom> source=new HashMap<Long,NoteDocument.Atom>();
+        for(NoteDocument.Atom a:candidate.atoms)source.put(a.id,a);
+        mergeMetadata(document,candidate,source);
         // Samples discovered after a rapid burst also belong to unresolved snapshots of those same atoms.
-        for(State s:undo)mergeMetadata(s.document,candidate);
-        for(State s:redo)mergeMetadata(s.document,candidate);
+        for(State s:undo)mergeMetadata(s.document,candidate,source);
+        for(State s:redo)mergeMetadata(s.document,candidate,source);
         return true;
     }
     private static boolean samePolicy(NoteDocument.Atom a,NoteDocument.Atom b){return Arrays.equals(a.inputFonts,b.inputFonts)&&Arrays.equals(a.inputChances,b.inputChances)&&Objects.equals(a.inputGeneration,b.inputGeneration);}
@@ -189,11 +192,13 @@ public final class NoteEditSession {
     private static boolean sameConfigNullable(NoteAppearance.Config a,NoteAppearance.Config b){return a==b||(a!=null&&b!=null&&sameConfig(a,b));}
     private static boolean sameEffect(NoteAppearance.State a,NoteAppearance.State b){return a==b||(a!=null&&b!=null&&a.epoch==b.epoch&&Arrays.equals(a.noise,b.noise)&&Arrays.equals(a.continuity,b.continuity));}
     private static boolean sameFont(NoteDocument.FontRef a,NoteDocument.FontRef b){return a==b||(a!=null&&b!=null&&Objects.equals(a.hash,b.hash)&&Objects.equals(a.relativePath,b.relativePath));}
-    private static void mergeMetadata(NoteDocument target,NoteDocument prepared){
+    private static void mergeMetadata(NoteDocument target,NoteDocument prepared,Map<Long,NoteDocument.Atom> source){
         if(target.generation!=prepared.generation||!sameSamplingContext(target,prepared))return;
-        Map<Long,NoteDocument.Atom> source=new HashMap<Long,NoteDocument.Atom>();for(NoteDocument.Atom a:prepared.atoms)source.put(a.id,a);
         for(NoteDocument.Atom a:target.atoms){
-            NoteDocument.Atom b=source.get(a.id);if(b==null||!a.text.equals(b.text)||!samePolicy(a,b)||!sameFont(a.override,b.override)||!sameConfigNullable(a.appearanceOverride,b.appearanceOverride)||!sameEffect(a.effect,b.effect))continue;
+            if(a.automatic!=null&&a.sampled)continue;
+            NoteDocument.Atom b=source.get(a.id);
+            if(b==null||(a.automatic!=null||b.automatic==null)&&(a.sampled||!b.sampled))continue;
+            if(!a.text.equals(b.text)||!samePolicy(a,b)||!sameFont(a.override,b.override)||!sameConfigNullable(a.appearanceOverride,b.appearanceOverride)||!sameEffect(a.effect,b.effect))continue;
             if(a.automatic==null&&b.automatic!=null)a.automatic=NoteDocument.copyFont(b.automatic);
             if(!a.sampled&&b.sampled){a.size=b.size;a.scaleX=b.scaleX;a.scaleY=b.scaleY;a.rotate=b.rotate;a.y=b.y;a.space=b.space;a.sampled=true;}
         }

@@ -36,6 +36,7 @@ public final class OpenFileWorkflow {
     private final JComboBox modes;
     private final JButton update,pdfPage;
     private SwingWorker<Void,Void> opening;
+    private final JButton openCad=new JButton("打开文件…");
 
     private OpenFileWorkflow(Object app) throws Exception {
         this.app=app;
@@ -56,6 +57,32 @@ public final class OpenFileWorkflow {
         for(ActionListener listener:workflow.save.getActionListeners())if(listener==app)workflow.save.removeActionListener(listener);
         workflow.save.addActionListener(event->workflow.saveFile(event));
         frame.getRootPane().putClientProperty(INSTALLED,workflow);
+        for(int i=0;i<workflow.modes.getItemCount();i++){
+            Object mode=workflow.modes.getItemAt(i);
+            if(!isCad(mode))continue;
+            workflow.openCad.setName("OpenCadFile");
+            workflow.openCad.setToolTipText("打开 DWG 或 DXF 图纸");
+            workflow.openCad.addActionListener(e->workflow.openFile(true));
+            ((java.awt.Container)mode).add(workflow.openCad,0);
+            JButton draw=new JButton("CAD 绘图");
+            CadSketch sketch=new CadSketch();
+            draw.addActionListener(event->{
+                try{
+                    if(workflow.opening!=null||MachinePanelWorkflow.sourceLocked(app))throw new java.io.IOException("请等待当前任务结束");
+                    File file=sketch.showDrawing(frame);
+                    if(file!=null&&mode==workflow.modes.getSelectedItem()&&!MachinePanelWorkflow.sourceLocked(app))
+                        workflow.startProbedOpen(file,mode,mode);
+                }catch(Exception error){workflow.showOpenError(error);}
+            });
+            ((java.awt.Container)mode).add(draw);
+        }
+        workflow.modes.addItemListener(e->{
+            if(e.getStateChange()==java.awt.event.ItemEvent.SELECTED)
+                javax.swing.SwingUtilities.invokeLater(()->{
+                    if(workflow.modes.getSelectedItem()==e.getItem()&&frame.isDisplayable())
+                        ProductionHooks.refresh(app);
+                });
+        });
         workflow.refresh();
     }
 
@@ -67,12 +94,14 @@ public final class OpenFileWorkflow {
 
     private void refresh() throws Exception {
         open.setEnabled(opening==null&&extensions().length>0);
-        Object current=modes.getSelectedItem();
+        Object current=field(app,"g");
+        openCad.setEnabled(open.isEnabled()&&isCad(current));
         update.setText("更新");
         update.setVisible(!isNote(current));
         if(update.getParent()==pdfPage.getParent())update.getParent().setVisible(!isNote(current));
         update.setToolTipText(isNote(current)?"应用页面参数并重新随机未指定字体的字形":null);
         if(isNote(current)){pdfPage.setVisible(false);pdfPage.setEnabled(false);pdfPage.setToolTipText("笔记模式没有当前 PDF；请在图片或表格模式打开 PDF 后使用");}
+        else if(isCad(current)){pdfPage.setVisible(false);pdfPage.setEnabled(false);}
         else{pdfPage.setVisible(true);pdfPage.setToolTipText(null);File selected=(File)field(app,"h");pdfPage.setEnabled(selected!=null&&selected.getName().toLowerCase(Locale.ROOT).endsWith(".pdf"));}
     }
 
@@ -96,26 +125,28 @@ public final class OpenFileWorkflow {
             String[] supported=(String[])mode.getClass().getMethod("getSupportFile").invoke(mode);
             if(supported!=null)for(String extension:supported)if(extension!=null&&!extension.isEmpty())found.add(extension.toLowerCase(Locale.ROOT));
         }
+        if(found.contains("dxf"))found.add("dwg");
         return found.toArray(new String[found.size()]);
     }
 
-    private void openFile() {
+    private void openFile(){openFile(false);}
+    private void openFile(boolean cadOnly) {
         try {
             if(MachinePanelWorkflow.sourceLocked(app)){
                 JOptionPane.showMessageDialog(frame,"正在准备或执行书写，请等待任务结束后再打开文件。","打开文件",JOptionPane.INFORMATION_MESSAGE);
                 return;
             }
-            String[] filters=extensions();
+            String[] filters=cadOnly?new String[]{"dwg","dxf"}:extensions();
             if(filters.length==0)return;
             File file=(File)Class.forName("com.kenjoy.kenjoycnc.L")
                 .getMethod("a",Component.class,String.class,String.class,String[].class)
-                .invoke(null,frame,"选择文件","open_all_formats",filters);
+                .invoke(null,frame,cadOnly?"打开 CAD 图纸":"选择文件",cadOnly?"open_cad":"open_all_formats",filters);
             if(file==null)return;
             Object current=modes.getSelectedItem();
             List<Object> matches=new ArrayList<Object>();
             for(int i=0;i<modes.getItemCount();i++){
                 Object mode=modes.getItemAt(i);
-                if(Boolean.TRUE.equals(mode.getClass().getMethod("isSupport",String.class).invoke(mode,file.getName())))matches.add(mode);
+                if((CadImport.dwg(file)&&isCad(mode))||Boolean.TRUE.equals(mode.getClass().getMethod("isSupport",String.class).invoke(mode,file.getName())))matches.add(mode);
             }
             if(matches.isEmpty()){JOptionPane.showMessageDialog(frame,"软件不支持该文件格式："+file.getName(),"打开文件",JOptionPane.WARNING_MESSAGE);return;}
             Object target=current!=null&&matches.contains(current)?current:matches.size()==1?matches.get(0):
@@ -150,21 +181,26 @@ public final class OpenFileWorkflow {
         final java.util.concurrent.atomic.AtomicReference<Thread> reader=new java.util.concurrent.atomic.AtomicReference<Thread>();
         progress.setLayout(new java.awt.BorderLayout(8,8));progress.add(new javax.swing.JLabel("正在校验 "+file.getName()+"…"),java.awt.BorderLayout.CENTER);progress.add(cancel,java.awt.BorderLayout.SOUTH);progress.setSize(340,110);progress.setLocationRelativeTo(frame);
         opening=new SwingWorker<Void,Void>(){
-            protected Void doInBackground()throws Exception{Thread currentThread=Thread.currentThread();synchronized(reader){reader.set(currentThread);}try{if(stop.get())return null;preflight(file);return null;}finally{synchronized(reader){reader.compareAndSet(currentThread,null);}}}
+            private CadImport cad;
+            protected Void doInBackground()throws Exception{Thread currentThread=Thread.currentThread();synchronized(reader){reader.set(currentThread);}try{if(stop.get())return null;if(isCad(target))cad=new CadImport(file);else preflight(file);return null;}finally{synchronized(reader){reader.compareAndSet(currentThread,null);}}}
             protected void done(){
                 finished.set(true);opening=null;progress.dispose();try{refresh();}catch(Exception error){showOpenError(error);}
                 if(stop.get())return;
-                try{get();if(modes.getSelectedItem()!=current||MachinePanelWorkflow.sourceLocked(app))throw new java.io.IOException("检查期间模式或书写状态已变化，请重新打开文件");commitProbedOpen(file,target,current);}
+                try{get();if(modes.getSelectedItem()!=current||MachinePanelWorkflow.sourceLocked(app))throw new java.io.IOException("检查期间模式或书写状态已变化，请重新打开文件");File input=cad==null?file:cad.choose(frame);
+                    if(input==null)return;
+                    if(modes.getSelectedItem()!=current||MachinePanelWorkflow.sourceLocked(app))throw new java.io.IOException("当前模式或任务已变化");
+                    commitProbedOpen(input,target,current);}
                 catch(Exception error){showOpenError(error);}
             }
         };
         Runnable stopOpen=()->{if(finished.get()||stop.getAndSet(true))return;synchronized(reader){Thread thread=reader.get();if(thread!=null)thread.interrupt();}cancel.setEnabled(false);cancel.setText("正在停止校验…");};
         cancel.addActionListener(e->stopOpen.run());progress.setDefaultCloseOperation(javax.swing.JDialog.DO_NOTHING_ON_CLOSE);
         progress.addWindowListener(new java.awt.event.WindowAdapter(){public void windowClosing(java.awt.event.WindowEvent e){stopOpen.run();}});
-        open.setEnabled(false);opening.execute();progress.setVisible(true);
+        open.setEnabled(false);openCad.setEnabled(false);opening.execute();progress.setVisible(true);
     }
 
     private void commitProbedOpen(File file,Object target,Object current)throws Exception{
+        List<?> prepared=isCad(target)?CadImport.paths(app,target,file):null;
         File previous=(File)field(app,"h");String previousTitle=frame.getTitle();boolean previousPdfEnabled=pdfPage.isEnabled();int priorWord=wordCount(target);
         Map<Field,Object> imageState=imageState(target);Object previousExcelImage=excelReference(target);Object previousPdfImage=null;float previousPdfScale=0;
         if(file.getName().toLowerCase(Locale.ROOT).endsWith(".pdf")){
@@ -173,7 +209,16 @@ public final class OpenFileWorkflow {
         }
         try{
             if(target!=current){modes.setSelectedItem(target);if(modes.getSelectedItem()!=target)throw new java.io.IOException("无法切换到目标模式");}
+            if(isCad(target))CadImport.configure(target);
             loadMainFile(file);
+            if(isCad(target)){
+                ProductionHooks.refresh(app);
+                frame.validate();
+                Object canvas=app.getClass().getMethod("c").invoke(app);
+                CadImport.frontView(canvas);
+                canvas.getClass().getMethod("display").invoke(canvas);
+                CadImport.apply(canvas,target,prepared);
+            }
             verifyLoaded(target,file,priorWord,previousExcelImage);
             pdfPage.setEnabled(file.getName().toLowerCase(Locale.ROOT).endsWith(".pdf"));
         }catch(Exception openFailure){
@@ -309,6 +354,7 @@ public final class OpenFileWorkflow {
         }catch(Exception error){throw new IllegalStateException(error);}
     }
 
+    private static boolean isCad(Object mode){return mode!=null&&mode.getClass().getName().endsWith(".DxfTab");}
     private static boolean isNote(Object mode){return mode!=null&&mode.getClass().getName().equals("com.kenjoy.kenjoycnc.processTabs.NoteTab");}
     private static Object field(Object owner,String name)throws Exception{Field field=owner.getClass().getDeclaredField(name);field.setAccessible(true);return field.get(owner);}
 }

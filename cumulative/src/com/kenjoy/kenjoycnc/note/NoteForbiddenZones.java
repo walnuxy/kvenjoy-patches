@@ -99,7 +99,8 @@ public final class NoteForbiddenZones {
     }
     public boolean isEmpty(){return (rules==null||rules.isEmpty())&&(exceptions==null||exceptions.isEmpty());}
     public boolean hasData(){return !isEmpty();}
-    public String key(){return new Gson().toJson(this);}
+    private static final Gson KEY_ENCODER=new Gson();
+    public String key(){return KEY_ENCODER.toJson(this);}
     public String pageKey(int page,float pageWidthMm,float pageHeightMm){
         StringBuilder value=new StringBuilder();for(ResolvedZone zone:resolve(page,pageWidthMm,pageHeightMm))
             value.append(zone.id).append(':').append(zone.x).append(',').append(zone.y).append(',').append(zone.width).append(',').append(zone.height).append(',').append(zone.clearanceMm).append(';');

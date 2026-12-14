@@ -376,6 +376,8 @@ public final class NoteWriteProgress {
     private static Snapshot activeSnapshot;
     private static long lastSaveMillis;
     private static long ioSequence;
+    // Publish with the sequence before handing off to the daemon writer.
+    private static Snapshot pendingSave;
 
     private NoteWriteProgress() {}
 
@@ -469,8 +471,9 @@ public final class NoteWriteProgress {
             copy = activeSnapshot.copy();
             lastSaveMillis = System.currentTimeMillis();
             seq = ++ioSequence;
+            pendingSave = copy;
         }
-        queueSave(copy, seq);
+        queueSave(tab, seq);
         notifyProgress(tab, copy, seq);
     }
 
@@ -548,24 +551,17 @@ public final class NoteWriteProgress {
                     shouldSaveNow = false;
                 }
             }
+            if (shouldSaveNow) pendingSave = snapshotCopy;
         }
         if (interrupted && !SwingUtilities.isEventDispatchThread()) {
-            try {
-                synchronized (FILE_LOCK) {
-                    if (seq == latestIoSequence()) {
-                        save(directory(), snapshotCopy);
-                    }
-                }
-            } catch (IOException ignored) {
-                // Best effort during abrupt USB disconnect; caller must still finish disconnecting.
-            }
+            persistPending(tab, seq);
             notifyInterrupted(tab, snapshotCopy, seq);
         } else if (interrupted) {
-            queueSave(snapshotCopy, seq);
+            queueSave(tab, seq);
             notifyInterrupted(tab, snapshotCopy, seq);
         } else {
             if (shouldSaveNow) {
-                queueSave(snapshotCopy, seq);
+                queueSave(tab, seq);
             }
             if (tab != null) SwingUtilities.invokeLater(() -> {
                 synchronized (LOCK) { if (activeSnapshot != job) return; }
@@ -583,8 +579,17 @@ public final class NoteWriteProgress {
             activeTab = null;
             activeSnapshot = null;
             seq = ++ioSequence;
+            pendingSave = null;
         }
-        clearSavedAt(seq);
+        try {
+            synchronized (FILE_LOCK) {
+                if (seq != latestIoSequence()) return;
+                clear(directory());
+            }
+        } catch (IOException | SecurityException error) {
+            notifyFailure(tab, seq, "本页已写完，但未能清除旧断点", error);
+            return;
+        }
         if (tab != null) {
             Runnable action = () -> { if (latestIoSequence() == seq) tab.onWriteJobCompleted(); };
             if (SwingUtilities.isEventDispatchThread()) action.run();
@@ -592,52 +597,83 @@ public final class NoteWriteProgress {
         }
     }
 
+    /** Manual changes commit to the UI only after the atomic disk operation. */
+    public static boolean persistSelection(Snapshot selection) throws IOException {
+        synchronized (FILE_LOCK) {
+            final long seq;
+            synchronized (LOCK) {
+                if (activeSnapshot != null) return false;
+                seq = ioSequence;
+            }
+            if (selection == null) clear(directory());
+            else save(directory(), selection);
+            synchronized (LOCK) {
+                if (seq != ioSequence) return false;
+                ++ioSequence;
+                pendingSave = null;
+                return true;
+            }
+        }
+    }
+
     public static void saveResumeSelection(Snapshot snapshot) {
         if (snapshot == null) return;
-        Snapshot copy = snapshot.copy();
-        final long seq;
-        synchronized (LOCK) {
-            if (activeSnapshot != null) return;
-            seq = ++ioSequence;
-        }
-        queueSave(copy, seq);
+        try { persistSelection(snapshot); }
+        catch (IOException error) { throw new java.io.UncheckedIOException(error); }
     }
 
     public static void clearSaved() {
-        final long seq;
-        synchronized (LOCK) {
-            if (activeSnapshot != null) return;
-            seq = ++ioSequence;
-        }
-        clearSavedAt(seq);
+        try { persistSelection(null); }
+        catch (IOException error) { throw new java.io.UncheckedIOException(error); }
     }
 
     private static long latestIoSequence() {
-        synchronized (LOCK) {
-            return ioSequence;
-        }
+        synchronized (LOCK) { return ioSequence; }
     }
 
-    private static void queueSave(final Snapshot snapshot, final long seq) {
-        IO_EXECUTOR.execute(() -> {
+    private static void queueSave(final NoteTab tab, final long seq) {
+        IO_EXECUTOR.execute(() -> persistPending(tab, seq));
+    }
+
+    private static void persistPending(NoteTab tab, long seq) {
+        try {
             synchronized (FILE_LOCK) {
-                if (seq != latestIoSequence()) return;
-                try {
-                    save(directory(), snapshot);
-                } catch (IOException ignored) {
+                Snapshot pending;
+                synchronized (LOCK) {
+                    if (seq != ioSequence || pendingSave == null) return;
+                    pending = pendingSave;
                 }
+                save(directory(), pending);
+                synchronized (LOCK) { if (seq == ioSequence) pendingSave = null; }
             }
-        });
+        } catch (IOException | SecurityException error) {
+            notifyFailure(tab, seq, "未能保存最新书写进度", error);
+        }
     }
 
-    private static void clearSavedAt(final long seq) {
+    public static void flushForClose() throws IOException {
         synchronized (FILE_LOCK) {
-            if (seq != latestIoSequence()) return;
-            try {
-                clear(directory());
-            } catch (IOException ignored) {
+            final long seq;
+            final Snapshot pending;
+            synchronized (LOCK) {
+                pending = activeSnapshot == null ? pendingSave : activeSnapshot.copy();
+                if (pending == null) return;
+                seq = ioSequence;
+            }
+            save(directory(), pending);
+            synchronized (LOCK) {
+                if (seq != ioSequence) throw new IOException("书写进度已变化，请稍后再关闭。");
+                pendingSave = null;
             }
         }
+    }
+
+    private static void notifyFailure(NoteTab tab, long seq, String action, Exception error) {
+        String message = action + "：" + error.getMessage();
+        System.err.println("NOTE_PROGRESS_IO " + message);
+        if (tab != null) SwingUtilities.invokeLater(() -> {
+            if (seq == latestIoSequence()) tab.onProgressFailure(message);
+        });
     }
 
     private static void notifyProgress(final NoteTab tab, final Snapshot snapshot, final long seq) {
@@ -728,7 +764,7 @@ public final class NoteWriteProgress {
 
     public static synchronized Snapshot load(Path directory) throws IOException {
         Path file = directory.resolve(FILE_NAME);
-        if (!Files.exists(file)) return null;
+        if (Files.notExists(file)) return null;
         try {
             String json = new String(readBytes(file, MAX_BYTES), StandardCharsets.UTF_8);
             Snapshot snapshot = new Gson().fromJson(json, Snapshot.class);
@@ -766,11 +802,11 @@ public final class NoteWriteProgress {
         if (snapshot == null || snapshot.formatVersion != FORMAT_VERSION || snapshot.documentId == null || snapshot.documentId.isEmpty()) {
             throw new IllegalArgumentException("书写进度版本或文章标识无效");
         }
-        if (snapshot.pageIndex < 0 || snapshot.pageCount < 0 || !Float.isFinite(snapshot.processingAngle)
+        if (snapshot.pageIndex < 0 || snapshot.pageIndex >= snapshot.pageCount || !Float.isFinite(snapshot.processingAngle)
             || snapshot.startGlyphOrder < 0 || snapshot.totalCommands < 0 || snapshot.ackedCommands < 0 || snapshot.sentCommands < 0) {
             throw new IllegalArgumentException("书写进度计数无效");
         }
-        if (snapshot.glyphs == null) {
+        if (snapshot.glyphs == null || snapshot.glyphs.isEmpty()) {
             throw new IllegalArgumentException("书写进度缺少字形清单");
         }
         if (snapshot.startGlyphOrder > snapshot.glyphs.size()

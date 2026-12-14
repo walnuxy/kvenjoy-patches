@@ -16,7 +16,7 @@ public final class NoteLayoutEngine {
     private final float dpi;
     private final Set<Long> unavailable=new HashSet<Long>();
     private final Set<Long> punctuationFallback=new HashSet<Long>();
-    private static boolean invisible(String text) {return text.codePoints().allMatch(c->Character.getType(c)==Character.FORMAT);}
+    private static boolean invisible(String text) {for(int i=0;i<text.length();){int cp=text.codePointAt(i);if(Character.getType(cp)!=Character.FORMAT)return false;i+=Character.charCount(cp);}return true;}
     private static boolean builtin(char ch) {return ".．·•‧∙⋅…—–−".indexOf(ch)>=0;}
     /** Keep the document character; borrow this font's period only when its fullwidth form is absent. */
     private static char fontCharacter(v font,char ch){return ch=='．'&&(!font.a(ch)||font.b(ch)==null)?'.':ch;}
@@ -90,6 +90,7 @@ public final class NoteLayoutEngine {
     private static boolean visible(NoteDocument.Atom a){return a!=null&&!invisible(a.text)&&!(a.text.length()==1&&(Character.isWhitespace(a.text.charAt(0))||Character.isSpaceChar(a.text.charAt(0))));}
     private static final class Form {
         String shapeKey;
+        NoteLayout.Glyph retained;
         e path,rawPath;float width,shift;float minX,minY,maxX,maxY,anchorY,dx,dy,gapAfter,minGap,widthExtra;
         float referenceHeight,lineHeight,baseLine,sizeFraction,angleDegrees,simpleTolerance,baseFitScale=1f,baseFitShiftY;
         v effectFont;char effectChar;NoteAppearance.Config effectConfig;
@@ -233,7 +234,7 @@ public final class NoteLayoutEngine {
     private static boolean hasInk(Form f){return f!=null&&f.path!=null&&f.path.c()>0;}
     public NoteLayout build(final NoteDocument d) throws Exception {
         prepare(d);
-        return layout(d,null,false);
+        return layout(d,null,false,false);
     }
     private Form resolvedForm(NoteDocument d,NoteDocument.Atom atom,float height)throws Exception {
         Form f=form(d,atom,height);f.missing=unavailable.contains(atom.id);f.fallback=punctuationFallback.contains(atom.id);
@@ -250,8 +251,55 @@ public final class NoteLayoutEngine {
     }
     /** No font catalogue, font file or global settings access on the immediate input path. */
     NoteLayout approximate(final NoteDocument d,final NoteLayout previous) {
-        try{return layout(d,previous,true);}
+        try{return layout(d,previous,true,false);}
         catch(Exception error){throw new IllegalArgumentException("无法生成编辑布局："+error.getMessage(),error);}
+    }
+    /** Only for a single text splice on the previous displayed revision. Retained
+     * atom ids cannot have changed font, sample or appearance during this operation. */
+    public NoteLayout afterTextEdit(NoteDocument d,NoteLayout previous){
+        try{return layout(d,previous,true,true);}
+        catch(Exception error){throw new IllegalArgumentException("无法生成编辑布局："+error.getMessage(),error);}
+    }
+    private static NoteLayout.Glyph[] matchSplice(NoteDocument d,NoteLayout previous){
+        int oldSize=0;
+        for(NoteLayout.Page page:previous.pages)oldSize+=page.glyphs.size();
+        int n=d.atoms.size(),delta=n-oldSize,index=0;
+        NoteLayout.Glyph[] matches=new NoteLayout.Glyph[n];
+        for(NoteLayout.Page page:previous.pages)for(NoteLayout.Glyph glyph:page.glyphs){
+            int suffix=index+delta;
+            if(index<n&&d.atoms.get(index).id==glyph.id)matches[index]=glyph;
+            else if(suffix>=0&&suffix<n&&d.atoms.get(suffix).id==glyph.id)matches[suffix]=glyph;
+            index++;
+        }
+        return matches;
+    }
+    private static final String punctuation=",，;；.。!！?？>》}]】)）、…”°%：:";
+    // Reuse only completed preview pages before the changed run. Leave the
+    // boundary group in the reflow, since punctuation can pull its anchor along.
+    private static int reusePrefix(NoteDocument d,NoteLayout previous,NoteLayout result){
+        if(!previous.approximate||previous.pages.size()<2||d.forbiddenZones.hasData())return 0;
+        if(d.format.firstLineAlign!=null){
+            String align=d.format.firstLineAlign.name();
+            if(align.equals("CENTER")||align.equals("RIGHT"))return 0;
+        }
+        int common=0;
+        outer:for(NoteLayout.Page page:previous.pages)for(NoteLayout.Glyph g:page.glyphs){
+            if(common==d.atoms.size()||d.atoms.get(common).id!=g.id)break outer;
+            common++;
+        }
+        while(common>0&&punctuation.indexOf(d.atoms.get(common-1).text.charAt(0))>=0)common--;
+        int count=0;
+        for(int i=0;i<previous.pages.size()-1;i++){
+            NoteLayout.Page page=previous.pages.get(i);
+            int next=count+page.glyphs.size();
+            if(next+1>=common||punctuation.indexOf(d.atoms.get(next).text.charAt(0))>=0)break;
+            for(NoteLayout.Glyph glyph:page.glyphs){
+                if(glyph.missing)result.missing.add(glyph.text);
+                if(previous.fallback.contains(glyph.text))result.fallback.add(glyph.text);
+            }
+            result.pages.add(page);count=next;
+        }
+        return count;
     }
     private Form approximateForm(NoteDocument d,NoteDocument.Atom atom,float height,NoteLayout previous,NoteLayout.Glyph old,String key){
         Form f=new Form();float size=height*d.page.fontSize/100f;char ch=atom.text.charAt(0);NoteAppearance.Config config=NoteAppearance.effective(d,atom);f.effectManaged=managed(config);
@@ -346,7 +394,7 @@ public final class NoteLayoutEngine {
         }else if(d.format.autoGp)return d.format.gpNum*(height*d.page.fontSize/100f*.3f+px(d.shapes.tabWidthAdd));
         return 0f;
     }
-    private NoteLayout layout(NoteDocument d,NoteLayout previous,boolean approximate)throws Exception {
+    private NoteLayout layout(NoteDocument d,NoteLayout previous,boolean approximate,boolean textOnly)throws Exception {
         if(d==null||d.page==null||d.forbiddenZones==null)throw new IOException("缺少文章或禁写区状态");
         try{d.forbiddenZones.validate(d.page.pageWidth,d.page.pageHeight);}catch(IllegalArgumentException invalid){throw new IOException(invalid.getMessage(),invalid);}
         float left=px(d.page.leftGap),top=px(d.page.topGap),right=px(d.page.pageWidth-d.page.rightGap),bottom=px(d.page.pageHeight-d.page.bottomGap);
@@ -357,30 +405,49 @@ public final class NoteLayoutEngine {
         if(lines<=0)lines=(int)((bottom-top)/(height+gap));if(lines<=0)throw new IOException("页面容不下一行文字");
         NoteLayout result=new NoteLayout();result.pageWidth=px(d.page.pageWidth);result.pageHeight=px(d.page.pageHeight);result.textLength=d.text.length();result.approximate=approximate;result.generation=d.generation;result.geometryKey=geometryKey(d,height);
         Map<Long,NoteLayout.Glyph> cached=Collections.emptyMap();
+        NoteLayout.Glyph[] retained=null;
         if(previous!=null&&result.geometryKey.equals(previous.geometryKey)){
-            cached=new HashMap<Long,NoteLayout.Glyph>();
-            for(NoteLayout.Page page:previous.pages)for(NoteLayout.Glyph glyph:page.glyphs)cached.put(glyph.id,glyph);
+            if(textOnly)retained=matchSplice(d,previous);
+            else{
+                cached=new HashMap<Long,NoteLayout.Glyph>();
+                for(NoteLayout.Page page:previous.pages)for(NoteLayout.Glyph glyph:page.glyphs)cached.put(glyph.id,glyph);
+            }
         }
         // Each atom has one local form. Looking ahead for alignment/punctuation must not resolve fonts repeatedly.
         Form[] forms=new Form[d.atoms.size()];
-        for(int i=0;i<forms.length;i++){
+        int from=retained==null?0:reusePrefix(d,previous,result);
+        for(int i=from;i<forms.length;i++){
             if(Thread.currentThread().isInterrupted())throw new InterruptedException("排版已取消");
             NoteDocument.Atom atom=d.atoms.get(i);
-            String key=shapeKey(d,atom);
+            NoteLayout.Glyph old=retained==null?cached.get(atom.id):retained[i];
+            String key=retained!=null&&old!=null?old.shapeKey:shapeKey(d,atom);
             if(atom.text.equals("\n")||atom.text.equals("\f"))forms[i]=new Form();
-            else if(approximate)forms[i]=approximateForm(d,atom,height,previous,cached.get(atom.id),key);
+            else if(retained!=null&&old!=null&&!old.pending&&!old.whitespace&&!d.forbiddenZones.hasData()){
+                Form f=forms[i]=new Form();
+                f.retained=old.inkSource==null?old:old.inkSource;
+                f.path=f.retained.path;f.width=old.layoutWidth;f.font=old.font;
+                f.missing=old.missing;f.fallback=previous.fallback.contains(atom.text);
+                NoteAppearance.Config config=atom.appearanceOverride==null?d.appearance:atom.appearanceOverride;
+                if(managed(config)){
+                    f.effectManaged=true;f.effectPlacedLocal=true;f.minGap=Math.max(0f,px(config.minGapMm));
+                    f.gapAfter=old.spacing;
+                    f.minX=f.retained.inkBounds.x-f.retained.cell.x;f.maxX=f.minX+f.retained.inkBounds.width;
+                }
+            }else if(approximate)forms[i]=approximateForm(d,atom,height,previous,old,key);
             else forms[i]=resolvedForm(d,atom,height);
             forms[i].shapeKey=key;
             if(forms[i].missing)result.missing.add(atom.text);if(forms[i].fallback)result.fallback.add(atom.text);
         }
-        ensurePageMayBeUsed(d,1,lines,top,height,gap,left,right);
-        NoteLayout.Page page=page(result,0);int offset=0;boolean paragraph=true,first=true;
+        int firstPage=result.pages.size()+1;
+        ensurePageMayBeUsed(d,firstPage,lines,top,height,gap,left,right);
+        int offset=from==0?0:result.pages.get(firstPage-2).end;
+        NoteLayout.Page page=page(result,offset);
+        boolean first=from==0,paragraph=first||d.text.charAt(offset-1)=='\n'||d.text.charAt(offset-1)=='\f';
         int lastExplicitPage=NoteForbiddenZoneGeometry.lastExplicitPage(d.forbiddenZones);boolean repeatingRules=hasRepeatingRule(d.forbiddenZones);
-        RowCursor cursor=startRow(d,result,page,1,0,0,lines,left,top,right,height,gap);
+        RowCursor cursor=startRow(d,result,page,firstPage,0,offset,lines,left,top,right,height,gap);
         page=cursor.page;
-        String punctuation=",，;；.。!！?？>》}]】)）、…”°%：:";
         int splittablePunctuationEnd=-1;
-        for(int i=0;i<d.atoms.size();i++) {
+        for(int i=from;i<d.atoms.size();i++) {
             if(Thread.currentThread().isInterrupted())throw new InterruptedException("排版已取消");
             NoteDocument.Atom atom=d.atoms.get(i);char ch=atom.text.charAt(0);int end=offset+atom.text.length();Form f=forms[i];
             if(atom.text.equals("\n")||atom.text.equals("\f")) {
@@ -442,7 +509,10 @@ public final class NoteLayoutEngine {
             cursor.x=selectedX;cursor.positioned=true;paragraph=false;first=false;stop(cursor.line,offset,cursor.x);
             // Each form owns its local path. Placement happens once after the row is chosen.
             e path=f.path==null?new e():f.path;float actualDx=0f,actualDy=0f;
-            if(f.effectManaged&&f.path!=null) {
+            if(f.retained!=null){
+                float dx=cursor.x-f.retained.cell.x,dy=cursor.line.bounds.y-f.retained.cell.y;
+                if(dx!=0f||dy!=0f){path=f.path.e();path.c(dx,dy);}
+            }else if(f.effectManaged&&f.path!=null) {
                 if(f.effectPlacedLocal)path=NoteGlyphEffects.translated(f.path,cursor.x,cursor.line.bounds.y);
                 else {
                     actualDx=f.dx;actualDy=f.dy;
@@ -461,7 +531,13 @@ public final class NoteLayoutEngine {
             } else if(f.path!=null)path.c(cursor.x,cursor.line.bounds.y);
             float spacing=gapAfter(d,atom,f);float advance=f.width+spacing;
             NoteLayout.Glyph glyph=new NoteLayout.Glyph(atom.id,atom.text,cursor.row,new Rectangle2D.Float(cursor.x,cursor.line.bounds.y,Math.max(f.width,2),height),path,f.font);
-            glyph.start=offset;glyph.end=end;glyph.advance=advance;glyph.layoutWidth=f.width;glyph.pending=f.pending;glyph.missing=f.missing;glyph.inkBounds=NoteGlyphEffects.bounds(path);
+            glyph.start=offset;glyph.end=end;glyph.advance=advance;glyph.spacing=spacing;glyph.layoutWidth=f.width;glyph.pending=f.pending;glyph.missing=f.missing;
+            glyph.inkSource=f.retained;
+            if(f.retained==null)glyph.inkBounds=NoteGlyphEffects.bounds(path);
+            else if(hasInk(f)){
+                Rectangle2D.Float b=f.retained.inkBounds;
+                glyph.inkBounds.setRect(b.x+(cursor.x-f.retained.cell.x),b.y+(cursor.line.bounds.y-f.retained.cell.y),b.width,b.height);
+            }
             glyph.whitespace=invisible(atom.text)||(atom.text.length()==1&&(Character.isWhitespace(ch)||Character.isSpaceChar(ch)));glyph.replacementMarked=atom.replacementMarked;glyph.shapeKey=f.shapeKey;
             page.glyphs.add(glyph);if(f.path!=null&&!f.missing&&!f.pending)page.paths.add(path);
             if(!glyph.whitespace)cursor.line.ids.add(atom.id);

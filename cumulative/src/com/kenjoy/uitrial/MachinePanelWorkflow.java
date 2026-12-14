@@ -92,16 +92,18 @@ public final class MachinePanelWorkflow {
         MachinePanelWorkflow flow=new MachinePanelWorkflow(app);
         flow.setup();
         frame.getRootPane().putClientProperty(KEY,flow);
+        frame.getRootPane().putClientProperty("note.sourceLocked",(java.util.function.BooleanSupplier)flow::hasLockedSource);
     }
     public static void refresh(Object app)throws Exception{
         JFrame frame=(JFrame)app.getClass().getMethod("f").invoke(app);
         Object flow=frame.getRootPane().getClientProperty(KEY);
         if(flow instanceof MachinePanelWorkflow)((MachinePanelWorkflow)flow).refresh();
     }
+    private boolean hasLockedSource(){return frozenSource!=null||autoZeroWaiting||activeSource!=null;}
     public static boolean sourceLocked(Object app)throws Exception{
         JFrame frame=(JFrame)app.getClass().getMethod("f").invoke(app);
         Object flow=frame.getRootPane().getClientProperty(KEY);
-        return flow instanceof MachinePanelWorkflow&&(((MachinePanelWorkflow)flow).frozenSource!=null||((MachinePanelWorkflow)flow).autoZeroWaiting||((MachinePanelWorkflow)flow).activeSource!=null);
+        return flow instanceof MachinePanelWorkflow&&((MachinePanelWorkflow)flow).hasLockedSource();
     }
     public static void autoZeroHandoff(Object device,Object worker){synchronized(AUTO_ZERO_LOCK){if(taskCurrent(device,worker))AUTO_ZERO_WORKERS.put(device,worker);}}
     public static void cancelAutoZeroHandoff(Object device){cancelHandoff(device);}
@@ -363,7 +365,7 @@ public final class MachinePanelWorkflow {
                 frozenSource="外部 G-code："+external.getName();
             }else if(isNote(mode)){
                 if(!Boolean.TRUE.equals(mode.getClass().getMethod("isOutputReady").invoke(mode))){notice(String.valueOf(mode.getClass().getMethod("outputReadinessMessage").invoke(mode)));return;}
-                if(!Boolean.TRUE.equals(mode.getClass().getMethod("beginMachineJob").invoke(mode))){notice("当前笔记页没有可写入的刀路，请先完成排版。");return;}
+                if(!Boolean.TRUE.equals(mode.getClass().getMethod("beginMachineJob").invoke(mode))){notice(String.valueOf(mode.getClass().getMethod("machineReadinessMessage").invoke(mode)));return;}
                 frozenNote=mode;frozenSource=String.valueOf(mode.getClass().getMethod("machineJobSource").invoke(mode));
                 noteSource=new NoteSource(mode,frozenSource);
             }else{

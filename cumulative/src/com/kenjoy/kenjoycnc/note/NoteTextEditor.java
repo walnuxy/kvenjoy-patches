@@ -20,6 +20,7 @@ public final class NoteTextEditor extends JTextArea {
         NoteEditGeometry geometry();
         float scale();
         void changed();
+        default void textReplaced(){changed();}
         void selectionChanged();
         void history(boolean forward);
         void failure(Throwable error);
@@ -45,7 +46,7 @@ public final class NoteTextEditor extends JTextArea {
                     NoteEditSession.Kind kind=editKind;
                     if(value.indexOf('\n')>=0&&kind==NoteEditSession.Kind.TYPE)kind=NoteEditSession.Kind.NEWLINE;
                     if(value.isEmpty()&&n>0&&kind==NoteEditSession.Kind.TYPE)kind=o<getCaretPosition()?NoteEditSession.Kind.BACKSPACE:NoteEditSession.Kind.DELETE;
-                    host.session().replace(o,n,value,kind);b.replace(o,n,value,attrs);host.changed();ensureCaretVisible();
+                    host.session().replace(o,n,value,kind);b.replace(o,n,value,attrs);host.textReplaced();ensureCaretVisible();
                 }catch(RuntimeException error){host.failure(error);Toolkit.getDefaultToolkit().beep();}
             }
         });

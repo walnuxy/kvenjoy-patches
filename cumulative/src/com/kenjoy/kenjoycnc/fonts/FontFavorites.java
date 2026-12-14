@@ -76,6 +76,23 @@ public final class FontFavorites {
         } catch (IllegalArgumentException invalid) {
             throw new IOException("喜好字体文件格式无效", invalid);
         }
+        // Older versions persisted absolute paths containing "." or "..".
+        // Canonicalize aliases on read so toggling also removes the old key.
+        String prefix = "note.path:";
+        for (String key : values.stringPropertyNames()) {
+            if (!key.startsWith(prefix)) continue;
+            File old = new File(key.substring(prefix.length()));
+            if (!old.isAbsolute()) continue;
+            try {
+                String normalized = pathKey(old);
+                if (!normalized.equals(key)) {
+                    values.putIfAbsent(normalized, values.getProperty(key));
+                    values.remove(key);
+                }
+            } catch (InvalidPathException ignored) {
+                // Leave entries from another filesystem intact.
+            }
+        }
         return values;
     }
 

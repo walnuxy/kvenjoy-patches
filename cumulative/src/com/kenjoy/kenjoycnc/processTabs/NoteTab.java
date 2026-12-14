@@ -54,6 +54,8 @@ public class NoteTab extends BaseTab implements ActionListener,NoteTextEditor.Ho
     private final javax.swing.Timer recoveryTimer=new javax.swing.Timer(750,e->saveRecoveryAsync());
     private boolean recoveryWriting,recoveryAgain;
     private boolean recoveryRestoring=true;
+    private volatile boolean unreadableRecovery;
+    private String progressFailure;
     private long recoveryStartRevision;
     private float viewAngle,viewScale=1;
     private Point viewPosition=new Point();
@@ -290,6 +292,7 @@ public class NoteTab extends BaseTab implements ActionListener,NoteTextEditor.Ho
     private SwingWorker<Prepared,Void> submit(final NoteDocument candidate,final boolean history,final boolean newDocument,final Runnable success,final Runnable onFailure,final java.util.function.Consumer<Prepared> validator) {
         if(!SwingUtilities.isEventDispatchThread())throw new IllegalStateException("文章提交必须在EDT发起");
         if(isBusy()){message("请等待当前文章修改完成。");return null;}
+        if(newDocument&&!mayReplaceDocument())return null;
         if(!newDocument){long firstNew=editorSession.mutableDocument().nextId;String[] input=editorSession.inputFonts();int[] chances=editorSession.inputChances();for(NoteDocument.Atom atom:candidate.atoms)if(atom.id>=firstNew&&atom.inputFonts==null&&atom.inputChances==null){atom.inputFonts=input.clone();atom.inputChances=chances.clone();atom.inputGeneration=candidate.generation;}}
         final long ticket=++request;lastFailure=null;message("正在校验字体并重新排版…");
         final float dpi=Settings.getInst().dpi;
@@ -302,7 +305,9 @@ public class NoteTab extends BaseTab implements ActionListener,NoteTextEditor.Ho
             protected void done() {
                 if(ticket!=request)return;
                 boolean committed=false;
-                try {Prepared p=get();long anchor=!layout.pages.isEmpty()&&!layout.pages.get(curPage).glyphs.isEmpty()?layout.pages.get(curPage).glyphs.get(0).id:-1;
+                try {Prepared p=get();
+                    if(newDocument&&!mayReplaceDocument()){if(onFailure!=null)onFailure.run();return;}
+                    long anchor=!layout.pages.isEmpty()&&!layout.pages.get(curPage).glyphs.isEmpty()?layout.pages.get(curPage).glyphs.get(0).id:-1;
 
                     if(newDocument)idHighWater=p.document.nextId;else idHighWater=Math.max(idHighWater,p.document.nextId);p.document.nextId=idHighWater;
                     document=p.document;layout=p.layout;
@@ -541,7 +546,7 @@ public class NoteTab extends BaseTab implements ActionListener,NoteTextEditor.Ho
         }catch(Exception error){failure(error);}
     }
     private void cacluteAllPaths(){processAsync();} // Original entry point; spelling is part of compatibility.
-    private void updateSelectionControls(){updateForbiddenZoneButtons();updateMissingButton();Set<String> names=new LinkedHashSet<String>();int explicit=0;for(NoteDocument.Atom a:document.atoms)if(selection.ids().contains(a.id)){NoteDocument.FontRef f=a.override!=null?a.override:a.automatic;if(f!=null)names.add(f.name);if(a.override!=null)explicit++;}String detail=names.size()>1?"混合字体":names.isEmpty()?"点选、拖框或选择整行":names.iterator().next();selectionLabel.setText("已选 "+selection.ids().size()+" 字 · 指定 "+explicit+" 字"+(isDirty()?" · 未保存":""));selectionFontLabel.setText("字体："+detail);selectionFontLabel.setToolTipText(detail);boolean valid=!selection.ids().isEmpty()&&!isBusy();fontButton.setEnabled(valid);resetButton.setEnabled(valid);undoButton.setEnabled(editorSession.canUndo());redoButton.setEnabled(editorSession.canRedo());setPageInputsEnabled(!isBusy());updateResumeControls();if(appearancePanel!=null)appearancePanel.refresh();if(notePanel!=null)notePanel.repaint();}
+    private void updateSelectionControls(){updateForbiddenZoneButtons();updateMissingButton();Set<String> names=new LinkedHashSet<String>();int explicit=0;Set<Long> selectedIds=selection.ids();if(!selectedIds.isEmpty())for(NoteDocument.Atom a:document.atoms)if(selectedIds.contains(a.id)){NoteDocument.FontRef f=a.override!=null?a.override:a.automatic;if(f!=null)names.add(f.name);if(a.override!=null)explicit++;}String detail=names.size()>1?"混合字体":names.isEmpty()?"点选、拖框或选择整行":names.iterator().next();selectionLabel.setText("已选 "+selection.ids().size()+" 字 · 指定 "+explicit+" 字"+(isDirty()?" · 未保存":""));selectionFontLabel.setText("字体："+detail);selectionFontLabel.setToolTipText(detail);boolean valid=!selection.ids().isEmpty()&&!isBusy();fontButton.setEnabled(valid);resetButton.setEnabled(valid);undoButton.setEnabled(editorSession.canUndo());redoButton.setEnabled(editorSession.canRedo());setPageInputsEnabled(!isBusy());updateResumeControls();if(appearancePanel!=null)appearancePanel.refresh();if(notePanel!=null)notePanel.repaint();}
     private void setPageInputsEnabled(boolean enabled){cbSettings.setEnabled(enabled);for(JFormattedTextField field:new JFormattedTextField[]{tfWidth,tfHeight,tfLeftGap,tfRightGap,tfTopGap,tfBottomGap,tfLines,tfWordGap,tfFontSize})field.setEnabled(enabled);btnSave.setEnabled(enabled);btnDelete.setEnabled(enabled);btnChooseFont.setEnabled(enabled);}
     private void selectCurrentLine(){if(layout.pages.isEmpty())return;NoteLayout.Page page=layout.pages.get(curPage);for(NoteLayout.Glyph g:page.glyphs)if(selection.ids().contains(g.id)){selection.add(page.lines.get(g.line).ids,false);selectionChanged();return;}message("先点选行内任意一个字，或点击预览左侧 › 选整行。");}
     private void updateMissingButton(){boolean visible=!layout.missing.isEmpty();if(clearMissingButton.isVisible()!=visible){clearMissingButton.setVisible(visible);revalidate();repaint();}clearMissingButton.setEnabled(visible&&!isBusy());}
@@ -642,13 +647,22 @@ public class NoteTab extends BaseTab implements ActionListener,NoteTextEditor.Ho
     }
     public boolean saveDocumentCurrent(){try{if(documentFile==null)return saveDocumentDialog();if(!prepareSave())return false;saveDocument(documentFile);return true;}catch(Exception e){failure(e);return false;}}
     private boolean saveDocumentDialog(){if(!prepareSave())return false;try{File chosen=NoteFileDialogs.saveArticle(this,documentFile==null?null:documentFile.toFile());if(chosen!=null){saveDocument(chosen.toPath());return true;}}catch(Exception e){failure(e);}return false;}
-    private void openDocumentDialog(){if(isBusy())return;try{openDocument(NoteFileDialogs.openArticle(this,documentFile==null?null:documentFile.toFile()));}catch(Exception e){failure(e);}}
+    private boolean mayReplaceDocument(){
+        JRootPane root=SwingUtilities.getRootPane(this);
+        if(root==null&&notePanel!=null)root=SwingUtilities.getRootPane(notePanel);
+        Object lock=root==null?null:root.getClientProperty("note.sourceLocked");
+        if(machineJobGenerator==null&&!NoteWriteProgress.isWriting(null)
+            &&(!(lock instanceof java.util.function.BooleanSupplier)||!((java.util.function.BooleanSupplier)lock).getAsBoolean()))return true;
+        message("正在准备或执行书写，请等待任务结束后再打开文章。");
+        return false;
+    }
+    private void openDocumentDialog(){if(isBusy()||!mayReplaceDocument())return;try{openDocument(NoteFileDialogs.openArticle(this,documentFile==null?null:documentFile.toFile()));}catch(Exception e){failure(e);}}
     public boolean openDocument(File file){return openDocument(file,null,null);}
     public boolean openDocument(File file,Runnable onSuccess){return openDocument(file,onSuccess,null);}
-    public boolean openDocument(File file,Runnable onSuccess,Runnable onFailure){lastFailure=null;if(file==null||isBusy())return false;if((isDirty()||hasUnappliedPageSettings())&&JOptionPane.showConfirmDialog(this,"当前文章或版式参数尚未保存，仍要打开另一篇？","打开文章",JOptionPane.YES_NO_OPTION)!=JOptionPane.YES_OPTION)return false;return loadDocument(file,onSuccess,onFailure);}
+    public boolean openDocument(File file,Runnable onSuccess,Runnable onFailure){lastFailure=null;if(file==null||isBusy()||!mayReplaceDocument())return false;if((isDirty()||hasUnappliedPageSettings())&&JOptionPane.showConfirmDialog(this,"当前文章或版式参数尚未保存，仍要打开另一篇？","打开文章",JOptionPane.YES_NO_OPTION)!=JOptionPane.YES_OPTION)return false;return loadDocument(file,onSuccess,onFailure);}
     public void setFile(File f){loadDocument(f,null,null);}
     private boolean loadDocument(File f,Runnable onSuccess,Runnable onFailure){
-        if(f==null||isBusy())return false;
+        if(f==null||isBusy()||!mayReplaceDocument())return false;
         final String name=f.getName().toLowerCase(Locale.ROOT);
         final boolean nativeArticle=name.endsWith(".kjnote");
         if(!nativeArticle&&!name.endsWith(".txt")&&!name.endsWith(".doc")&&!name.endsWith(".docx")){failure(new IOException("请选择 KJNOTE、TXT、DOC 或 DOCX 文章"));return false;}
@@ -752,8 +766,9 @@ public class NoteTab extends BaseTab implements ActionListener,NoteTextEditor.Ho
             else throw new IOException("请选择 TXT、DOC 或 DOCX 文章");
         }
         if(Thread.currentThread().isInterrupted())throw new CancellationException();
+        value=NoteDocument.normalize(value);
         if(value.length()>NoteDocument.MAX_TEXT_CHARS)throw new IOException("文章正文超过 10 万字符上限");
-        return NoteDocument.normalize(value);
+        return value;
     }
     private static void checkWordArchive(Path file)throws IOException{
         long total=0;int entries=0;byte[] chunk=new byte[8192];
@@ -789,12 +804,24 @@ public class NoteTab extends BaseTab implements ActionListener,NoteTextEditor.Ho
         NoteLayout.Glyph resume=activeResumeGlyphForPage(curPage);
         return resume==null?base:base+" · 从第"+(resume.line+1)+"行「"+resume.text+"」续写";
     }
-    public boolean beginMachineJob(){if(!isOutputReady()||layout.pages.isEmpty()||layout.pages.get(curPage).paths.isEmpty())return false;com.kenjoy.kenjoycnc.c.a generator=createPageGcodeGenerator(curPage,true);if(generator==null)return false;machineJobSource=currentPageSource();machineJobGenerator=generator;updateResumeControls();return true;}
+    public String machineReadinessMessage(){
+        if(progressFailure!=null)return progressFailure;
+        if(recoveryRestoring)return "请等待书写进度读取完成。";
+        return "当前笔记页没有可写入的刀路，请先完成排版。";
+    }
+    public boolean beginMachineJob(){
+        if(progressFailure!=null||recoveryRestoring){message(machineReadinessMessage());return false;}
+        if(!isOutputReady()||layout.pages.isEmpty()||curPage<0||curPage>=layout.pages.size()||layout.pages.get(curPage).paths.isEmpty())return false;
+        com.kenjoy.kenjoycnc.c.a generator=createPageGcodeGenerator(curPage,true);
+        if(generator==null)return false;
+        machineJobSource=currentPageSource();machineJobGenerator=generator;updateResumeControls();return true;
+    }
     public void endMachineJob(){machineJobGenerator=null;machineJobSource=null;NoteWriteProgress.clearPreparedFor(this);updateResumeControls();}
     public String machineJobSource(){return machineJobSource;}
     public NoteLayout exportLayout(){NoteExportHooks.Job job=NoteExportHooks.current(this);return job==null?layout:job.layout;}
     public com.kenjoy.kenjoycnc.c.a getGcodeGenerator(){NoteExportHooks.Job job=NoteExportHooks.current(this);if(job!=null)return job.generator(job.pageIndex);if(machineJobGenerator!=null)return machineJobGenerator;if(layout.pages.isEmpty()||!isOutputReady())return null;return createPageGcodeGenerator(curPage,false);}
     private com.kenjoy.kenjoycnc.c.a createPageGcodeGenerator(int pageIndex,boolean trackWrite){
+        if(progressFailure!=null||recoveryRestoring)return null;
         if(layout.pages.isEmpty()||pageIndex<0||pageIndex>=layout.pages.size())return null;
         NoteLayout.Page page=layout.pages.get(pageIndex);
         if(page.paths.isEmpty())return null;
@@ -831,19 +858,31 @@ public class NoteTab extends BaseTab implements ActionListener,NoteTextEditor.Ho
     private void validatePageCandidate(NoteDocument d){NoteEditGeometry.approximate(d,Settings.getInst().dpi,null);for(float[] values:new float[][]{d.shapes.randomFontSize,d.shapes.randomXScale,d.shapes.randomYScale,d.shapes.randomRotate,d.shapes.randomSpace}){if(values==null||values.length!=2||!Float.isFinite(values[0])||!Float.isFinite(values[1]))throw new IllegalArgumentException("随机参数无效");}}
     private void restoreInputDefaults(){FontsDialogData f=(FontsDialogData)Storage.getStore(FontsDialogData.class);if(f.fontsName!=null&&f.fontsName.length>0){pageInfo.fontPath=f.fontsName.clone();pageInfo.fontChance=f.chance==null?null:f.chance.clone();}captureInputFonts();}
     private void captureInputFonts(){if(pageInfo!=null&&editorSession!=null)editorSession.setInputFonts(pageInfo.fontPath,pageInfo.fontChance);}
-    private void refreshEditGeometry(){
-        try{displayLayout=NoteEditGeometry.approximate(document,Settings.getInst().dpi,displayLayout==null?layout:displayLayout);editGeometry=new NoteEditGeometry(displayLayout,36);}
+    private long displayRevision=-1;
+    private void refreshEditGeometry(){refreshEditGeometry(false);}
+    private void refreshEditGeometry(boolean textOnly){
+        try{
+            NoteLayout previous=displayLayout==null?layout:displayLayout;
+            long previousRevision=previous==layout?layoutRevision:displayRevision;
+            displayLayout=textOnly&&previousRevision==editorSession.revision()-1
+                ?new NoteLayoutEngine(null,Settings.getInst().dpi).afterTextEdit(document,previous)
+                :NoteEditGeometry.approximate(document,Settings.getInst().dpi,previous);
+            editGeometry=new NoteEditGeometry(displayLayout,36);
+            displayRevision=editorSession.revision();
+        }
         catch(Exception e){inlineError=e.getMessage();if(editGeometry==null){NoteDocument safe=new NoteDocument();safe.page=new PageInfo("默认",210,297,20,20,20,20,30,95,true);displayLayout=NoteEditGeometry.approximate(safe,96,null);editGeometry=new NoteEditGeometry(displayLayout,36);}}
     }
-    public void changed(){
+    public void changed(){changed(false);}
+    @Override public void textReplaced(){changed(true);}
+    private void changed(boolean textOnly){
         if(pending!=null){++request;pending.cancel(true);pending=null;}
         document=editorSession.mutableDocument();content=new StringBuffer(document.text);contentSet=document.format;inlineError=null;
-        layoutQueued=true;refreshEditGeometry();if(notePanel!=null)notePanel.refreshEditor();layoutTimer.restart();recoveryTimer.restart();selectionChanged();
+        layoutQueued=true;refreshEditGeometry(textOnly);if(notePanel!=null)notePanel.refreshEditor();layoutTimer.restart();recoveryTimer.restart();selectionChanged();
     }
     public void selectionChanged(){
         if(notePanel!=null&&notePanel.isEditing()){
             selection.clear();int start=editorSession.selectionStart(),end=editorSession.selectionEnd(),offset=0;List<Long> ids=new ArrayList<Long>();
-            for(NoteDocument.Atom atom:document.atoms){int next=offset+atom.text.length();if(offset<end&&next>start&&atom.drawable())ids.add(atom.id);offset=next;}selection.add(ids,false);
+            if(start<end)for(NoteDocument.Atom atom:document.atoms){if(offset>=end)break;int next=offset+atom.text.length();if(next>start&&atom.drawable())ids.add(atom.id);offset=next;}selection.add(ids,false);
             int caret=editorSession.caret();boolean backward=caretBackward();boolean moved=caret!=observedCaret||backward!=observedCaretBackward;observedCaret=caret;observedCaretBackward=backward;
             if(!changingPage&&moved){int selectedPage=caretPage();if(curPage!=selectedPage){curPage=selectedPage;changePage();}else tfCurPage.setValue(curPage+1);}
         }
@@ -921,31 +960,55 @@ public class NoteTab extends BaseTab implements ActionListener,NoteTextEditor.Ho
         captureView();NoteRecovery.Snapshot value=new NoteRecovery.Snapshot();value.documentId=documentId;value.document=editorSession.snapshot();value.savedState=savedDocument;value.file=documentFile==null?null:documentFile.toAbsolutePath().toString();value.dirty=isDirty();value.editing=editToggle.isSelected();value.anchor=editorSession.anchor();value.dot=editorSession.caret();value.revision=editorSession.revision();value.page=Math.max(0,curPage);value.processingAngle=viewAngle;
         value.scrollX=Math.max(0,viewPosition.x);value.scrollY=Math.max(0,viewPosition.y);return value;
     }
+    private boolean untouchedFailedRecovery(){
+        return unreadableRecovery&&editorSession.revision()==recoveryStartRevision;
+    }
+    private void saveRecovery(NoteRecovery.Snapshot snapshot)throws IOException{
+        if(unreadableRecovery){
+            NoteRecovery.preserveUnreadable();
+            unreadableRecovery=false;
+        }
+        NoteRecovery.save(snapshot);
+    }
     private void saveRecoveryAsync(){
-        if(editorClosing||awaitingInitialRecovery())return;if(recoveryWriting){recoveryAgain=true;return;}final NoteRecovery.Snapshot snapshot=recoverySnapshot();recoveryWriting=true;
-        recoveryWorker=new SwingWorker<Void,Void>(){protected Void doInBackground()throws Exception{NoteRecovery.save(snapshot);return null;}protected void done(){recoveryWriting=false;try{get();}catch(Exception e){reportFailure(e);}if(recoveryAgain&&!editorClosing){recoveryAgain=false;recoveryTimer.restart();}}};recoveryWorker.execute();
+        if(editorClosing||recoveryRestoring||untouchedFailedRecovery())return;if(recoveryWriting){recoveryAgain=true;return;}final NoteRecovery.Snapshot snapshot=recoverySnapshot();recoveryWriting=true;
+        recoveryWorker=new SwingWorker<Void,Void>(){protected Void doInBackground()throws Exception{saveRecovery(snapshot);return null;}protected void done(){recoveryWriting=false;try{get();}catch(Exception e){reportFailure(e);}if(recoveryAgain&&!editorClosing){recoveryAgain=false;recoveryTimer.restart();}}};recoveryWorker.execute();
     }
     private static final class RestoredRecovery {
-        final NoteRecovery.Snapshot editor;
-        final NoteWriteProgress.Snapshot progress;
-        RestoredRecovery(NoteRecovery.Snapshot editor,NoteWriteProgress.Snapshot progress){this.editor=editor;this.progress=progress;}
+        NoteRecovery.Snapshot editor;
+        NoteWriteProgress.Snapshot progress;
+        Exception editorError,progressError;
     }
     private void restoreRecovery(){
-        final long restoreRevision=editorSession.revision(),restoreRequest=request;
-        new SwingWorker<RestoredRecovery,Void>(){protected RestoredRecovery doInBackground()throws Exception{
-            NoteRecovery.Snapshot editor=NoteRecovery.load();
-            NoteWriteProgress.Snapshot progress=null;
-            try{progress=NoteWriteProgress.load();}catch(Exception error){System.err.println("NOTE_WRITE_PROGRESS_LOAD "+error.getMessage());}
-            return new RestoredRecovery(editor,progress);
+        final long restoreRevision=recoveryStartRevision,restoreRequest=request;
+        new SwingWorker<RestoredRecovery,Void>(){protected RestoredRecovery doInBackground(){
+            RestoredRecovery restored=new RestoredRecovery();
+            try{restored.editor=NoteRecovery.load();}catch(Exception error){restored.editorError=error;}
+            try{restored.progress=NoteWriteProgress.load();}catch(Exception error){restored.progressError=error;}
+            return restored;
         }protected void done(){try{
-            RestoredRecovery restored=get();NoteRecovery.Snapshot value=restored.editor;
+            RestoredRecovery restored=get();
+            if(editorClosing)return;
+            if(restored.progressError!=null)onProgressFailure("无法读取书写进度："+restored.progressError.getMessage());
+            if(restored.editorError!=null)throw restored.editorError;
+            NoteRecovery.Snapshot value=restored.editor;
             if(editorClosing||value==null||!document.text.isEmpty()||editorSession.revision()!=restoreRevision||request!=restoreRequest||pending!=null||loading!=null)return;documentId=value.documentId;
             if(restored.progress!=null&&Objects.equals(documentId,restored.progress.documentId))writeProgress=restored.progress;
             editorSession.reset(value.document);document=editorSession.mutableDocument();editorSession.setSelection(value.anchor,value.dot);documentFile=value.file==null?null:Paths.get(value.file);savedDocument=value.savedState==null?"":value.savedState;if(value.dirty)editorSession.markUnsaved();else editorSession.markSaved();setPageInfo(document.page);restoreInputDefaults();curPage=value.page;changed();
             viewAngle=value.processingAngle;viewPosition=new Point(value.scrollX,value.scrollY);viewCaptured=true;pendingViewRestore=true;
             if(notePanel!=null){notePanel.a(viewAngle);viewScale=notePanel.displayScale();notePanel.syncEditor();}setEditing(value.editing);
             SwingUtilities.invokeLater(NoteTab.this::restoreView);message(writeProgress==null?"已恢复上次编辑的文章。":"已恢复上次编辑的文章及书写进度。");
-        }catch(Exception e){reportFailure(e);}finally{recoveryRestoring=false;}}}.execute();
+        }catch(Exception e){
+            unreadableRecovery=true;
+            reportFailure(new IOException("恢复稿读取失败，原文件已保留："+e.getMessage()));
+        }finally{
+            recoveryRestoring=false;
+            if(!editorClosing){
+                updateResumeControls();
+                if(progressFailure!=null)message(progressFailure);
+                if(editorSession.revision()!=restoreRevision)recoveryTimer.restart();
+            }
+        }}}.execute();
     }
     private float currentProcessingAngle(){return notePanel!=null?notePanel.processingAngle():viewAngle;}
     private static List<NoteLayout.Glyph> machineGlyphs(NoteLayout.Page page){
@@ -1006,7 +1069,7 @@ public class NoteTab extends BaseTab implements ActionListener,NoteTextEditor.Ho
         return isSnapshotCompatible(writeProgress)?writeProgress:null;
     }
     public boolean canEditResumeProgress(){
-        return !isBusy()&&machineJobGenerator==null&&!NoteWriteProgress.isWriting(null);
+        return !recoveryRestoring&&!isBusy()&&machineJobGenerator==null&&!NoteWriteProgress.isWriting(null);
     }
     public long resumeGlyphIdForPage(int pageIndex){
         NoteWriteProgress.Snapshot s=writeProgressForPage(pageIndex);
@@ -1036,6 +1099,24 @@ public class NoteTab extends BaseTab implements ActionListener,NoteTextEditor.Ho
             notePanel.scrollRectToVisible(new Rectangle(center.x-40,center.y-40,80,80));break;
         }
     }
+    public void onProgressFailure(String error){
+        progressFailure=error+"。请核对纸面后重新选字，或点击“从头书写”。";
+        reportFailure(new IOException(progressFailure));
+        updateResumeControls();
+    }
+    private boolean commitProgress(NoteWriteProgress.Snapshot value){
+        try{
+            if(!NoteWriteProgress.persistSelection(value)){message("书写状态已变化，未修改断点。");return false;}
+        }catch(IOException|SecurityException error){
+            onProgressFailure((value==null?"清除断点失败":"保存断点失败")+"："+error.getMessage());
+            return false;
+        }
+        if(Objects.equals(lastFailure,progressFailure))lastFailure=null;
+        progressFailure=null;
+        writeProgress=value;
+        updateResumeControls();if(notePanel!=null)notePanel.repaint();
+        return true;
+    }
     public void setResumeGlyphId(long glyphId){
         if(!SwingUtilities.isEventDispatchThread()){SwingUtilities.invokeLater(()->setResumeGlyphId(glyphId));return;}
         if(!canEditResumeProgress()||layout==null||layout.pages.isEmpty())return;
@@ -1045,15 +1126,17 @@ public class NoteTab extends BaseTab implements ActionListener,NoteTextEditor.Ho
         for(NoteLayout.Glyph g:machineGlyphs(layout.pages.get(targetPage)))if(g.id==glyphId){writable=true;break;}
         if(!writable){message("所选字符缺少可写笔迹或为空白，不能作为续写起点。");return;}
         if(curPage!=targetPage)activatePreviewPage(targetPage);
+        NoteWriteProgress.Snapshot candidate;
         if(writeProgress!=null&&writeProgress.pageIndex==targetPage&&isSnapshotCompatible(writeProgress)){
-            writeProgress.resumeGlyphId=glyphId;writeProgress.updatedAtMillis=System.currentTimeMillis();
+            candidate=writeProgress.copy();
+            candidate.updatedAtMillis=System.currentTimeMillis();
         }else{
-            NoteWriteProgress.Snapshot s=buildBaseSnapshot(targetPage,currentProcessingAngle());
-            if(s==null)return;
-            s.status="RESUME_SELECTED";s.startGlyphOrder=0;s.resumeGlyphId=glyphId;writeProgress=s;
+            candidate=buildBaseSnapshot(targetPage,currentProcessingAngle());
+            if(candidate==null)return;
+            candidate.status="RESUME_SELECTED";candidate.startGlyphOrder=0;
         }
-        NoteWriteProgress.saveResumeSelection(writeProgress);
-        updateResumeControls();if(notePanel!=null)notePanel.repaint();
+        candidate.resumeGlyphId=glyphId;
+        if(!commitProgress(candidate))return;
         scrollToGlyph(targetPage,glyphId);
         message(writeProgress.resumeTargetSummary());
     }
@@ -1078,8 +1161,7 @@ public class NoteTab extends BaseTab implements ActionListener,NoteTextEditor.Ho
     public void clearResumeProgress(){
         if(!SwingUtilities.isEventDispatchThread()){SwingUtilities.invokeLater(this::clearResumeProgress);return;}
         if(!canEditResumeProgress())return;
-        writeProgress=null;NoteWriteProgress.clearSaved();
-        updateResumeControls();if(notePanel!=null)notePanel.repaint();
+        if(!commitProgress(null))return;
         message("已清除续写断点，下次将从本页第 1 个字书写。");
     }
     public void onWriteJobProgress(NoteWriteProgress.Snapshot snapshot){
@@ -1097,7 +1179,8 @@ public class NoteTab extends BaseTab implements ActionListener,NoteTextEditor.Ho
         }else message(RESELECT_RESUME);
     }
     public void onWriteJobCompleted(){
-        writeProgress=null;updateResumeControls();if(notePanel!=null)notePanel.repaint();
+        if(Objects.equals(lastFailure,progressFailure))lastFailure=null;
+        progressFailure=null;writeProgress=null;updateResumeControls();if(notePanel!=null)notePanel.repaint();
         message("本页书写已完成。");
     }
     public void onCanvasAngleChanged(){
@@ -1115,10 +1198,13 @@ public class NoteTab extends BaseTab implements ActionListener,NoteTextEditor.Ho
         boolean hasInterrupted=compatible&&writeProgress.hasExecutionProgress()&&writeProgress.recommendedResumeGlyphId()>0L;
         boolean hasNext=compatible&&writeProgress.nextResumeGlyphId()>0L;
         resumeFromSelectionButton.setEnabled(!busy&&hasSelection);
-        clearResumeButton.setEnabled(!busy&&hasProgress);
+        clearResumeButton.setEnabled(!busy&&(hasProgress||progressFailure!=null));
         resumeInterruptedButton.setEnabled(!busy&&hasInterrupted);
         resumeNextButton.setEnabled(!busy&&hasNext);
-        if(!hasProgress){
+        if(progressFailure!=null){
+            resumeStatusLabel.setText("断点异常，请重新选字或从头书写");
+            resumeStatusLabel.setToolTipText(progressFailure);
+        }else if(!hasProgress){
             resumeStatusLabel.setText("续写：未设置（整页书写）");
             resumeStatusLabel.setToolTipText("断线或终止后会自动记录进度，也可选中任意字点击“设为续写”。");
         }else if(!compatible){
@@ -1141,14 +1227,16 @@ public class NoteTab extends BaseTab implements ActionListener,NoteTextEditor.Ho
     public boolean prepareEditorClose(){
         finishEditorComposition();try{
             if(appearancePanel!=null&&appearancePanel.hasPending()){message("请等待字形与随机设置应用完成后关闭。");return false;}
-            if(awaitingInitialRecovery()){editorClosing=true;recoveryTimer.stop();return true;}
-            if(NoteRecovery.closePolicy()==NoteRecovery.ClosePolicy.ASK_SAVE&&isDirty()){
-                int answer=JOptionPane.showConfirmDialog(this,"文章有未保存修改，是否保存？","关闭文章",JOptionPane.YES_NO_CANCEL_OPTION);
+            if(awaitingInitialRecovery()&&!hasUnappliedPageSettings()){editorClosing=true;recoveryTimer.stop();return true;}
+            if(recoveryRestoring){message("正在读取恢复稿，请稍后再关闭。");return false;}
+            NoteWriteProgress.flushForClose();
+            if(NoteRecovery.closePolicy()==NoteRecovery.ClosePolicy.ASK_SAVE&&(isDirty()||hasUnappliedPageSettings())){
+                int answer=JOptionPane.showConfirmDialog(this,"文章或版式参数有未保存修改，是否保存？","关闭文章",JOptionPane.YES_NO_CANCEL_OPTION);
                 if(answer==JOptionPane.CANCEL_OPTION||answer==JOptionPane.CLOSED_OPTION)return false;
                 if(answer==JOptionPane.YES_OPTION&&!saveDocumentCurrent())return false;
-                if(answer==JOptionPane.NO_OPTION){editorClosing=true;recoveryTimer.stop();waitForRecoveryWriter();NoteRecovery.clear();return true;}
+                if(answer==JOptionPane.NO_OPTION){editorClosing=true;recoveryTimer.stop();waitForRecoveryWriter();if(!unreadableRecovery)NoteRecovery.clear();return true;}
             }
-            editorClosing=true;recoveryTimer.stop();waitForRecoveryWriter();NoteRecovery.save(recoverySnapshot());return true;
+            editorClosing=true;recoveryTimer.stop();waitForRecoveryWriter();if(!untouchedFailedRecovery())saveRecovery(recoverySnapshot());return true;
         }catch(Exception e){editorClosing=false;reportFailure(e);return false;}
     }
 

@@ -111,6 +111,9 @@ public final class NoteRecoveryChecks {
         byte[] corruptWp="{corrupt-wp".getBytes(StandardCharsets.UTF_8);Files.write(directory.resolve("write-progress.json"),corruptWp);
         boolean badWp=false;try{NoteWriteProgress.load(directory);}catch(IOException expected){badWp=true;}
         check("corrupt write progress is rejected and preserved",badWp&&Arrays.equals(corruptWp,Files.readAllBytes(directory.resolve("write-progress.json"))));
+        Files.write(directory.resolve("write-progress.json"),"{\"documentId\":\"id\"}".getBytes(StandardCharsets.UTF_8));
+        badWp=false;try{NoteWriteProgress.load(directory);}catch(IOException expected){badWp=true;}
+        check("incomplete progress JSON is rejected",badWp);
         NoteWriteProgress.clear(directory);
         check("clear write progress removes only progress file",NoteWriteProgress.load(directory)==null);
         System.out.println("NOTE_RECOVERY_CHECKS "+count);

@@ -50,6 +50,9 @@ public final class NoteLayout {
         public final NoteDocument.FontRef font;
         public int start,end;
         public float advance,layoutWidth;
+        float spacing;
+        // Keep a single stable source; never chain translated preview paths.
+        Glyph inkSource;
         public boolean pending,missing,whitespace,replacementMarked;
         /** Cache key for a sampled glyph; never a source position. */
         public String shapeKey="";

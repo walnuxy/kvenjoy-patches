@@ -21,6 +21,7 @@ public final class ResponsiveWorkspace {
     private final JButton actual=new JButton("1:1"),minus=new JButton("−"),plus=new JButton("+");
     private final JLabel percent=new JLabel("100%",SwingConstants.CENTER);
     private final JComponent rotations,device;
+    private final JLabel cadHelp=new JLabel("滚轮缩放    拖动平移    Ctrl + 拖动缩放");
     private final JLabel direction=new JLabel("加工方向：0°");
     private final javax.swing.Timer timer;
     private final Map<Object,ZoomState> states=new WeakHashMap<Object,ZoomState>();
@@ -97,7 +98,7 @@ public final class ResponsiveWorkspace {
         for(JComponent c:new JComponent[]{fitPage,fitWidth,actual,minus,percent,plus})zoomTools.add(c);
         fitPage.addActionListener(e->setView(View.PAGE));fitWidth.addActionListener(e->setView(View.WIDTH));actual.addActionListener(e->zoomTo(1));minus.addActionListener(e->step(-1));plus.addActionListener(e->step(1));
         Container prior=rotations.getParent();prior.remove(rotations);prior.revalidate();rotations.setPreferredSize(null);
-        footer.add(zoomTools,BorderLayout.WEST);footer.add(rotations,BorderLayout.EAST);workspace.add(footer,BorderLayout.SOUTH);centerParent.add(workspace,BorderLayout.CENTER);
+        cadHelp.setVisible(false);zoomTools.add(cadHelp);footer.add(zoomTools,BorderLayout.WEST);footer.add(rotations,BorderLayout.EAST);workspace.add(footer,BorderLayout.SOUTH);centerParent.add(workspace,BorderLayout.CENTER);
         // Keep the device controls at their natural height, with vertical scrolling at small sizes.
         // The vendor's vertical flow layout starts a new column when the window is short.
         // A scrolling sidebar must keep one column regardless of viewport height.
@@ -127,7 +128,30 @@ public final class ResponsiveWorkspace {
     private static void edt(){if(!SwingUtilities.isEventDispatchThread())throw new IllegalStateException("EDT required");}
     private void schedule(){if(!updating)timer.restart();}
     public void refresh(){edt();restoreShell();if(((BorderLayout)workspace.getLayout()).getLayoutComponent(BorderLayout.CENTER)==viewportPane)attach();else{detach();updateControls();}schedule();}
+    private Object sidebarMode;
+    private void syncSidebar(){
+        try{
+            Object active=UiStyle.field(app,"g");
+            if(!(active instanceof Component))return;
+            JPanel left=(JPanel)UiStyle.field(app,"f");
+            JComboBox modes=(JComboBox)UiStyle.field(app,"e");
+            for(int i=0;i<modes.getItemCount();i++){
+                Object item=modes.getItemAt(i);
+                if(item!=active&&item instanceof Component&&((Component)item).getParent()==left)
+                    left.remove((Component)item);
+            }
+            if(((Component)active).getParent()!=left)left.add((Component)active);
+            if(sidebarMode!=active){
+                sidebarMode=active;
+                leftPane.getViewport().setViewPosition(new Point());
+            }
+            left.revalidate();
+            leftPane.repaint();
+            workspace.repaint();
+        }catch(Exception e){throw new IllegalStateException("无法刷新功能面板",e);}
+    }
     private void restoreShell(){
+        syncSidebar();
         Container content=frame.getContentPane();
         Component current=((BorderLayout)content.getLayout()).getLayoutComponent(BorderLayout.CENTER);
         if(current!=null&&current!=workspace){
@@ -200,7 +224,11 @@ public final class ResponsiveWorkspace {
         Dimension now=viewportPane.getViewport().getExtentSize();if(!now.equals(extent)){extent=new Dimension(now);schedule();}
     }
     private static void sidebar(JScrollPane pane,int width){Dimension p=pane.getPreferredSize();if(p.width!=width){pane.setPreferredSize(new Dimension(width,p.height));pane.revalidate();}}
-    private void updateControls(){boolean enabled=access!=null;for(AbstractButton b:new AbstractButton[]{fitPage,fitWidth,actual,minus,plus})b.setEnabled(enabled);fitPage.setSelected(enabled&&state().view==View.PAGE);fitWidth.setSelected(enabled&&state().view==View.WIDTH);percent.setText(enabled?Math.round(access.scale()*100)+"%":"视图");updateDirection();}
+    private void updateControls(){boolean enabled=access!=null;
+        boolean cad=false;
+        try{Object mode=UiStyle.field(app,"g");cad=mode!=null&&mode.getClass().getName().endsWith(".DxfTab");}catch(Exception ignored){}
+        for(Component tool:zoomTools.getComponents())tool.setVisible(tool==cadHelp?cad:!cad);
+        for(AbstractButton b:new AbstractButton[]{fitPage,fitWidth,actual,minus,plus})b.setEnabled(enabled);fitPage.setSelected(enabled&&state().view==View.PAGE);fitWidth.setSelected(enabled&&state().view==View.WIDTH);percent.setText(enabled?Math.round(access.scale()*100)+"%":"视图");updateDirection();}
     private void updateDirection(){
         try{int angle=access==null?0:Math.round(access.angle.getFloat(access.canvas));direction.setText("加工方向："+((angle%360+360)%360)+"°");}
         catch(IllegalAccessException error){throw new IllegalStateException(error);}
