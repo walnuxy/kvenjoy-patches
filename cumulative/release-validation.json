@@ -1,14 +1,14 @@
 {
-  "version": "0.029",
-  "installerSha256": "dbb79893579b621eac0f8eb721283620cb1c80c861aa80bdfd081a2dd3c138ba",
-  "historicalSnapshots": 293,
-  "reviewedInstalledBatch": "20261214-022026-765598",
+  "version": "0.030",
+  "installerSha256": "48da9512fbbbc8b76f3794d788ac2e132a93bd1d85809e714fbc897e4e269b08",
+  "historicalSnapshots": 296,
+  "reviewedInstalledBatch": "20261214-124218-755379",
   "vendorPayloadMatches": true,
   "vendorStartupPassed": true,
-  "standalonePayloadUnchangedFrom": "0.028",
+  "standalonePayloadUnchangedFrom": "0.029",
   "runtimes": {
     "java8": {
-      "historicalMatrix": "293 historical cases; 2068 assertions; runtime=1.8.0_152",
+      "historicalMatrix": "296 historical cases; 2089 assertions; runtime=1.8.0_152",
       "noteChecks": 282,
       "productionChecks": 259,
       "modeCycles": 27,
@@ -17,7 +17,7 @@
       "exactUpgradeRollback": true
     },
     "jdk21": {
-      "historicalMatrix": "293 historical cases; 2068 assertions; runtime=21.0.12.1",
+      "historicalMatrix": "296 historical cases; 2089 assertions; runtime=21.0.12.1",
       "noteChecks": 282,
       "productionChecks": 259,
       "modeCycles": 27,

@@ -23,6 +23,7 @@ final class CadImport {
     private final Map<String,Integer> counts=new LinkedHashMap<>();
     private final Map<Integer,String> converted=new HashMap<>();
     private int total,convertedSize;
+    private final Set<Integer> patterned=new HashSet<>();
     private final List<String> lines;
     private final Map<Integer,String> layers=new TreeMap<>();
     private int start,end,omitted,units;
@@ -83,6 +84,7 @@ final class CadImport {
             if(pair(i,"0","SECTION")&&pair(i+2,"2","ENTITIES")){start=i+4;break;}
         }
         if(start==0)throw new IOException("缺少 ENTITIES，请使用 ASCII DXF");
+        CadLineTypes styles=new CadLineTypes(lines,start);
         for(int i=start;i+1<lines.size();){
             if(Thread.interrupted())throw new InterruptedException();
             if(pair(i,"0","ENDSEC")){end=i;break;}
@@ -98,7 +100,17 @@ final class CadImport {
                 }
             }
             String reason=ok?"":"隐藏、图纸空间或非平面";
-            if(ok&&!TYPES.contains(type)){
+            if(ok&&TYPES.contains(type)){
+                try{
+                    String expanded=styles.expand(i,j,type,layer);
+                    if(expanded!=null){
+                        converted.put(i,expanded);
+                        patterned.add(i);
+                        convertedSize+=expanded.length();
+                        if(convertedSize>LIMIT)throw new IOException("展开后的 CAD 路径过多，请分图导入");
+                    }
+                }catch(IllegalArgumentException unsupported){reason="无法转换该线型";}
+            }else if(ok){
                 try{
                     String paths=new CadGeometry(lines,i,j,layer).paths();
                     if(paths.isEmpty())throw new IllegalArgumentException();
@@ -229,14 +241,11 @@ final class CadImport {
         options.add(scroll);
         JPanel foot=new JPanel(new BorderLayout());
         if(originalDxf||omitted>0)foot.add(legacy,BorderLayout.NORTH);
-        foot.add(new JLabel("<html>"+(units==4?"图纸单位为毫米":"单位代码 "+units+"，按 1 单位 = 1 毫米处理")+"。文字使用系统字体描边，实心图元绘制外轮廓。<br>同一图层可按类型分别勾选。请在刀路预览中核对尺寸和线条。</html>"),BorderLayout.SOUTH);
+        foot.add(new JLabel("<html>"+(units==4?"图纸单位为毫米":"单位代码 "+units+"，按 1 单位 = 1 毫米处理")+"。文字使用系统字体描边，实心图元绘制外轮廓。<br>虚线和点画线按图纸线型分段，间隔处抬笔。请核对刀路预览。</html>"),BorderLayout.SOUTH);
         options.add(foot,BorderLayout.SOUTH);
         while(JOptionPane.showConfirmDialog(parent,options,"CAD 图层与单位",JOptionPane.OK_CANCEL_OPTION,JOptionPane.PLAIN_MESSAGE)==JOptionPane.OK_OPTION){
             if(legacy.isSelected()){
-                Path original=dir.resolve("original-"+name);
-                Files.write(original,lines,StandardCharsets.UTF_8);
-                original.toFile().deleteOnExit();
-                return original.toFile();
+                return filtered(null);
             }
             Set<String> selected=new HashSet<>();
             boxes.forEach((key,box)->{if(box.isSelected())selected.add(key);});
@@ -252,8 +261,8 @@ final class CadImport {
             boolean keep=true;
             for(int i=0;i<lines.size();i+=2){
                 if(i+1>=lines.size()){if(lines.get(i).trim().isEmpty())break;throw new IOException("DXF 组码不完整");}
-                if(i>=start&&i<end&&code(i,"0"))keep=selected.contains(layers.get(i));
-                if(keep&&converted.containsKey(i)){
+                if(i>=start&&i<end&&code(i,"0"))keep=selected==null||selected.contains(layers.get(i));
+                if(keep&&converted.containsKey(i)&&(selected!=null||patterned.contains(i))){
                     w.write(converted.get(i));keep=false;
                 }
                 if(i==end)keep=true;
